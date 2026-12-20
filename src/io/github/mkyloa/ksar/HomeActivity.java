@@ -2588,7 +2588,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             stateTv.setTextColor(bad ? theme.red : adj || on ? theme.yellow : theme.dimFg);
             nameTv.setTextColor(on ? theme.yellow : theme.fg);
             v.setAlpha(e != null && !e.available() ? 0.45f : 1f);
-            bar.setBackgroundColor(theme.yellow);
+            // a light that's on shows its own colour (HA gives one for white lights too: warm whites come out amber)
+            bar.setBackgroundColor(on && e != null && e.rgb >= 0 && "light".equals(d) ? 0xff000000 | e.rgb : theme.yellow);
             boolean scaled = SWITCHY.contains(d) || d.equals("climate") || d.equals("cover") || d.equals("media_player");
             if (!scaled) pct = on ? 100 : 0;
             pct = Math.max(0, Math.min(100, pct));

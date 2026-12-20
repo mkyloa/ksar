@@ -51,6 +51,7 @@ final class Ha {
         volatile double volume = -1;              // media_player.*: 0..1, -1 = none
         volatile int kelvin = -1, minK = 2000, maxK = 6500; // light colour temperature, -1 = none (or not in white mode)
         volatile boolean ct;                      // the light can do colour temperature
+        volatile int rgb = -1;                    // a light's colour (0xRRGGBB) while it's on, -1 = none
         volatile long changedAt; // when the state last changed (our clock)
 
         boolean on() {
@@ -355,7 +356,7 @@ final class Ha {
             ent.brightness = -1;
             ent.unit = "";
             ent.temperature = ent.current = Double.NaN;
-            ent.position = ent.kelvin = -1;
+            ent.position = ent.kelvin = ent.rgb = -1;
             ent.volume = -1;
             ent.ct = false;
             JSONObject attrs = e.optJSONObject("a");
@@ -380,6 +381,7 @@ final class Ha {
                 switch (gone.optString(i)) { // e.g. a light turning off loses its brightness and colour
                     case "brightness": ent.brightness = -1; break;
                     case "color_temp_kelvin": ent.kelvin = -1; break;
+                    case "rgb_color": ent.rgb = -1; break;
                     case "volume_level": ent.volume = -1; break;
                     case "current_position": ent.position = -1; break;
                     default: break;
@@ -413,6 +415,10 @@ final class Ha {
         if (a.has("current_position")) e.position = a.isNull("current_position") ? -1 : a.optInt("current_position", -1);
         if (a.has("volume_level")) e.volume = a.isNull("volume_level") ? -1 : a.optDouble("volume_level", -1);
         if (a.has("color_temp_kelvin")) e.kelvin = a.isNull("color_temp_kelvin") ? -1 : a.optInt("color_temp_kelvin", -1);
+        if (a.has("rgb_color")) {
+            JSONArray c = a.optJSONArray("rgb_color");
+            e.rgb = c == null || c.length() < 3 ? -1 : (c.optInt(0) & 255) << 16 | (c.optInt(1) & 255) << 8 | c.optInt(2) & 255;
+        }
         if (a.has("min_color_temp_kelvin")) e.minK = a.optInt("min_color_temp_kelvin", e.minK);
         if (a.has("max_color_temp_kelvin")) e.maxK = a.optInt("max_color_temp_kelvin", e.maxK);
         if (a.has("supported_color_modes")) {
