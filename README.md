@@ -235,6 +235,10 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 | `Theme.java` | the Omarchy palettes |
 | `MediaListener.java` | the empty notification listener behind "now playing" |
 
+## Checks
+
+`./tools/test.sh` runs the plain-JVM checks of the pure logic (no device). `./tools/smoke.sh [adb serial]` installs `build/ksar.apk` on a device or emulator, presses through ⚙, the rows, the number keys and an app's menu, and fails if ksar crashes; it leaves `build/smoke.png`. CI runs both on every push and pull request, the smoke test on an Android TV 14 emulator.
+
 ## Releases
 
 Every push to `main` runs `.github/workflows/release.yml`: [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last release and, if any count, builds, signs and publishes a release with `ksar.apk`. Write commit messages as [conventional commits](https://www.conventionalcommits.org): `feat: …` makes a minor release, `fix: …` a patch, a `BREAKING CHANGE:` footer a major one, and `docs:`, `ci:`, `chore:` and the like make none.
