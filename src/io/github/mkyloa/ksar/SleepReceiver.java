@@ -20,8 +20,7 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * The sleep timer (⚙ › sleep timer). Two alarms, nothing running in between: a minute before, a short note on screen;
- * at the time, config "sleep" entities in Home Assistant (scenes and scripts run, buttons are pressed, the rest is
- * turned off), then the TV goes to sleep if {@link SleepAdmin} was granted.
+ * at the time, config "sleep" entities in Home Assistant (see {@link #service}), then the TV goes to sleep if {@link SleepAdmin} was granted.
  */
 public class SleepReceiver extends BroadcastReceiver {
     static final String WARN = "io.github.mkyloa.ksar.SLEEP_WARN", SLEEP = "io.github.mkyloa.ksar.SLEEP";
@@ -96,7 +95,10 @@ public class SleepReceiver extends BroadcastReceiver {
         }, "sleep").start();
     }
 
-    /** Config "sleep": ["script.goodnight", "light.ceiling", …], over Home Assistant's REST API. */
+    /**
+     * Config "sleep": ["script.goodnight", "light.ceiling", "cover.blind", …], over Home Assistant's REST API, all at
+     * once and for at most ~10 s altogether, so a slow or absent Home Assistant can't keep the TV awake.
+     */
     private static void runHa(SharedPreferences p) {
         String base = p.getString("ha", null), token = p.getString("token", null);
         JSONArray ids;
@@ -106,25 +108,57 @@ public class SleepReceiver extends BroadcastReceiver {
             return;
         }
         if (base == null || token == null || ids == null) return;
-        for (int n = 0; n < ids.length(); n++) {
+        java.util.List<Thread> calls = new java.util.ArrayList<>();
+        for (int n = 0; n < ids.length() && n < 20; n++) {
             String id = ids.optString(n, "");
             int dot = id.indexOf('.');
             if (dot <= 0) continue;
             String d = id.substring(0, dot);
-            String service = d.equals("scene") || d.equals("script") ? "turn_on" : d.endsWith("button") ? "press" : "turn_off";
-            try {
-                HttpURLConnection h = (HttpURLConnection) new URL(base + "/api/services/" + d + "/" + service).openConnection();
-                h.setConnectTimeout(3000);
-                h.setReadTimeout(5000);
-                h.setRequestMethod("POST");
-                h.setDoOutput(true);
-                h.setRequestProperty("Authorization", "Bearer " + token);
-                h.setRequestProperty("Content-Type", "application/json");
-                h.getOutputStream().write(new JSONObject().put("entity_id", id).toString().getBytes(StandardCharsets.UTF_8));
-                h.getResponseCode();
-                h.disconnect();
-            } catch (Exception ignored) {
-            }
+            Thread t = new Thread(() -> call(base, token, d, service(d), id), "sleep-ha");
+            t.start();
+            calls.add(t);
+        }
+        long until = SystemClock.elapsedRealtime() + 10_000;
+        for (Thread t : calls) try {
+            t.join(Math.max(1, until - SystemClock.elapsedRealtime()));
+        } catch (InterruptedException e) {
+            return;
+        }
+    }
+
+    /** What "make it sleep" means per domain: run scenes and scripts, press buttons, close covers, lock locks. */
+    static String service(String domain) {
+        switch (domain) {
+            case "scene":
+            case "script":
+                return "turn_on";
+            case "button":
+            case "input_button":
+                return "press";
+            case "cover":
+                return "close_cover";
+            case "lock":
+                return "lock";
+            case "media_player":
+                return "media_pause"; // a speaker that's off stays off; one that plays stops
+            default:
+                return "turn_off";
+        }
+    }
+
+    private static void call(String base, String token, String domain, String service, String id) {
+        try {
+            HttpURLConnection h = (HttpURLConnection) new URL(base + "/api/services/" + domain + "/" + service).openConnection();
+            h.setConnectTimeout(3000);
+            h.setReadTimeout(5000);
+            h.setRequestMethod("POST");
+            h.setDoOutput(true);
+            h.setRequestProperty("Authorization", "Bearer " + token);
+            h.setRequestProperty("Content-Type", "application/json");
+            h.getOutputStream().write(new JSONObject().put("entity_id", id).toString().getBytes(StandardCharsets.UTF_8));
+            h.getResponseCode();
+            h.disconnect();
+        } catch (Exception ignored) {
         }
     }
 }

@@ -38,10 +38,16 @@ final class Jellyfin {
     /** Thrown with a short message the row can show ("token rejected", "no answer"…). */
     static final class Failed extends Exception {
         final boolean auth;
+        final int code; // the HTTP status, 0 when the server didn't answer
 
         Failed(String m, boolean auth) {
+            this(m, auth, 0);
+        }
+
+        Failed(String m, boolean auth, int code) {
             super(m);
             this.auth = auth;
+            this.code = code;
         }
     }
 
@@ -139,15 +145,30 @@ final class Jellyfin {
 
     /** @return {secret, code} */
     String[] quickConnectStart() throws Failed {
-        JSONObject o = send("POST", "/QuickConnect/Initiate", null);
+        JSONObject o;
+        try {
+            o = send("POST", "/QuickConnect/Initiate", null);
+        } catch (Failed f) { // a server with Quick Connect turned off answers 401
+            throw f.code == 401 || f.code == 403 ? new Failed("quick connect is off on the server", false, f.code)
+                    : f.code == 0 ? new Failed("jellyfin didn't answer", false) : f;
+        }
         String secret = o.optString("Secret", ""), code = o.optString("Code", "");
         if (secret.isEmpty() || code.isEmpty()) throw new Failed("quick connect is off on the server", false);
         return new String[]{secret, code};
     }
 
-    /** @return {token, user id, user name} once approved, or null while it's still waiting */
+    /**
+     * @return {token, user id, user name} once approved, or null while it's still waiting (or the network blinked)
+     * @throws Failed when the code is gone (it ran out) or the sign-in itself fails
+     */
     String[] quickConnectPoll(String secret) throws Failed {
-        if (!get("/QuickConnect/Connect?secret=" + enc(secret)).optBoolean("Authenticated", false)) return null;
+        try {
+            if (!get("/QuickConnect/Connect?secret=" + enc(secret)).optBoolean("Authenticated", false)) return null;
+        } catch (Failed f) {
+            if (f.code == 404 || f.code == 400) throw new Failed("the code ran out · try again", false, f.code);
+            if (f.code == 0 || f.code >= 500) return null; // a passing hiccup: keep waiting
+            throw f;
+        }
         JSONObject r = send("POST", "/Users/AuthenticateWithQuickConnect", "{\"Secret\":" + JSONObject.quote(secret) + "}");
         JSONObject u = r.optJSONObject("User");
         String t = r.optString("AccessToken", "");
@@ -178,8 +199,8 @@ final class Jellyfin {
                 }
             } else if (method.equals("POST")) c.setFixedLengthStreamingMode(0);
             int code = c.getResponseCode();
-            if (code == 401 || code == 403) throw new Failed("token rejected", true);
-            if (code / 100 != 2) throw new Failed("http " + code, false);
+            if (code == 401 || code == 403) throw new Failed("token rejected", true, code);
+            if (code / 100 != 2) throw new Failed("http " + code, false, code);
             String s = read(c.getInputStream());
             return s.trim().startsWith("{") ? new JSONObject(s) : new JSONObject();
         } catch (Failed f) {

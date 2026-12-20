@@ -206,7 +206,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     // continue watching: config "jellyfin" is the server; ⚙ › jellyfin signs in with Quick Connect
     private List<Jellyfin.Item> watching = new ArrayList<>();
     private String watchNote = "", watchPrint = "";  // the note stands in for the tiles when something is wrong
-    private boolean watchDirty;                       // the list changed while it couldn't be redrawn
+    private boolean redrawPending;                  // recent or continue watching changed while it couldn't be redrawn
     private final Map<String, Bitmap> stills = new HashMap<>();
     private final Map<String, ImageView> stillViews = new HashMap<>();
     private final Set<String> stillsLoading = new HashSet<>();
@@ -286,10 +286,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
         started = true;
         importSetup();
         if (importRestore()) built = false;
-        boolean appsChanged = refreshApps() | refreshInputs() | refreshRecent();
+        boolean appsChanged = refreshApps() | refreshInputs();
+        refreshRecent();
         startMedia();
         startNet();
-        if (!built || appsChanged || watchDirty) render(built ? focusKey() : null);
+        if (!built || appsChanged || redrawPending) render(built ? focusKey() : null);
         ui.post(tick);
         fetchConfig();
         fetchWatching();
@@ -985,42 +986,56 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     /**
      * The apps used most recently, newest first, as many as fit on one line: from Android's usage stats when ksar
-     * may read them, otherwise the ones opened from ksar. Never ksar or another launcher, nor hidden apps.
-     * @return true when the row changed
+     * may read them, otherwise the ones opened from ksar. Never ksar, another launcher, favourites or hidden apps. Worked out
+     * off the UI thread (usage stats can be slow on a TV); the row is redrawn only if it changed.
      */
-    private boolean refreshRecent() {
-        List<String> order = new ArrayList<>();
-        android.app.AppOpsManager ops = getSystemService(android.app.AppOpsManager.class);
-        usageAllowed = ops != null && ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
-                android.os.Process.myUid(), getPackageName()) == android.app.AppOpsManager.MODE_ALLOWED;
-        if (usageAllowed) try {
-            long now = System.currentTimeMillis();
-            List<android.app.usage.UsageStats> st = getSystemService(android.app.usage.UsageStatsManager.class)
-                    .queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_BEST, now - 14L * 86_400_000, now);
-            Map<String, Long> last = new HashMap<>();
-            if (st != null) for (android.app.usage.UsageStats u : st) {
-                long t = Math.max(u.getLastTimeVisible(), u.getLastTimeUsed());
-                if (u.getTotalTimeVisible() > 0 && t > last.getOrDefault(u.getPackageName(), 0L)) last.put(u.getPackageName(), t);
+    private void refreshRecent() {
+        List<String> launched = new ArrayList<>();
+        loadList("launched", launched);
+        Set<String> skip = new HashSet<>(hidden), have = new HashSet<>();
+        skip.addAll(favs); // they're one row up already: recent shows the other apps you use
+        for (Apps.App a : apps) have.add(a.pkg);
+        int max = cols;
+        String me = getPackageName();
+        PackageManager pm = getPackageManager();
+        io.execute(() -> {
+            List<String> order = new ArrayList<>();
+            android.app.AppOpsManager ops = getSystemService(android.app.AppOpsManager.class);
+            boolean allowed = ops != null && ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(), me) == android.app.AppOpsManager.MODE_ALLOWED;
+            if (allowed) try {
+                long now = System.currentTimeMillis();
+                List<android.app.usage.UsageStats> st = getSystemService(android.app.usage.UsageStatsManager.class)
+                        .queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_BEST, now - 14L * 86_400_000, now);
+                Map<String, Long> last = new HashMap<>();
+                if (st != null) for (android.app.usage.UsageStats u : st) {
+                    long t = Math.max(u.getLastTimeVisible(), u.getLastTimeUsed());
+                    if (u.getTotalTimeVisible() > 0 && t > last.getOrDefault(u.getPackageName(), 0L)) last.put(u.getPackageName(), t);
+                }
+                order.addAll(last.keySet());
+                order.sort((a, b) -> Long.compare(last.get(b), last.get(a)));
+            } catch (Exception e) {
+                allowed = false;
             }
-            order.addAll(last.keySet());
-            order.sort((a, b) -> Long.compare(last.get(b), last.get(a)));
-        } catch (Exception e) {
-            usageAllowed = false;
-        }
-        if (!usageAllowed) loadList("launched", order);
-        Set<String> homes = new HashSet<>();
-        for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0))
-            if (ri.priority >= 0) homes.add(ri.activityInfo.packageName); // not TV Settings' fallback home (-1000)
-        List<String> out = new ArrayList<>();
-        for (String p : order) {
-            if (out.size() >= cols) break;
-            if (p.equals(getPackageName()) || homes.contains(p) || hidden.contains(p) || app(p) == null) continue;
-            out.add(p);
-        }
-        if (out.equals(recent)) return false;
-        recent = out;
-        return true;
+            if (!allowed) order = launched;
+            Set<String> homes = new HashSet<>();
+            for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0))
+                if (ri.priority >= 0) homes.add(ri.activityInfo.packageName); // not TV Settings' fallback home (-1000)
+            List<String> out = new ArrayList<>();
+            for (String p : order) {
+                if (out.size() >= max) break;
+                if (!p.equals(me) && !homes.contains(p) && !skip.contains(p) && have.contains(p)) out.add(p);
+            }
+            boolean ok = allowed;
+            ui.post(() -> {
+                usageAllowed = ok;
+                if (out.equals(recent)) return;
+                recent = out;
+                if (!built || !started || sheetOpen || adjusting != null || moving != null) redrawPending = true;
+                else render(focusKey());
+            });
+        });
     }
 
     /** The ordered list (favourites or one of the user's rows) this app sits in, or null when it's in "apps". */
@@ -1073,17 +1088,20 @@ public class HomeActivity extends Activity implements Ha.Listener {
         prefs.edit().putString("cats", a.toString()).apply();
     }
 
-    private void appMenu(Apps.App a) {
+    /** @param recent held on a tile in the recent row: "move" would move it in its own row, so it's left out */
+    private void appMenu(Apps.App a, boolean recent) {
         List<String> items = new ArrayList<>();
         List<Runnable> acts = new ArrayList<>();
         boolean isFav = favs.contains(a.pkg);
         String cat = catOf(a.pkg);
-        if (isFav || cat != null) {
+        if ((isFav || cat != null) && !recent) {
             items.add("move");
             acts.add(() -> {
                 moving = a.pkg;
                 restyle(findTile(keyOf(a.pkg)));
             });
+        }
+        if (isFav || cat != null) {
             items.add("remove from " + (isFav ? "favourites" : cat));
             acts.add(() -> {
                 place(a.pkg, null);
@@ -1186,7 +1204,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         stillViews.clear();
         rows.clear();
         nowTitle = nowSub = null;
-        watchDirty = false;
+        redrawPending = false;
         applyBackground();
 
         LinearLayout body = new LinearLayout(this);
@@ -1757,11 +1775,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
             return;
         }
         if (prefs.getString("jf_token", null) == null) {
-            setWatching(new ArrayList<>(), "not signed in to jellyfin · ⚙ › jellyfin");
+            setWatching(new ArrayList<>(), "not signed in to jellyfin · OK signs in");
             return;
         }
         String uid = prefs.getString("jf_uid", null);
-        int w = Math.max(dp(tileW), 320);
+        int w = Math.max(dp(watchW()), 320);
         io.execute(() -> {
             List<Jellyfin.Item> got = null;
             String note = "";
@@ -1774,7 +1792,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 }
                 got = jf.continueWatching(u, 12, w);
             } catch (Jellyfin.Failed f) {
-                note = f.auth ? "jellyfin refused the sign-in · ⚙ › jellyfin" : "jellyfin · " + f.getMessage();
+                // a refused sign-in won't fix itself: say so instead of showing the old tiles
+                if (f.auth) got = new ArrayList<>();
+                note = f.auth ? "jellyfin refused the sign-in · OK signs in again" : "jellyfin didn't answer · OK tries again";
             }
             List<Jellyfin.Item> list = got;
             String n = note;
@@ -1799,19 +1819,34 @@ public class HomeActivity extends Activity implements Ha.Listener {
         watchPrint = p.toString();
         watching = list;
         watchNote = note;
-        if (!built || !started || sheetOpen) watchDirty = true; // redrawn when the sheet closes or the home screen returns
+        // redrawn when the sheet closes, the home screen returns, or a tile stops being adjusted or moved
+        if (!built || !started || sheetOpen || adjusting != null || moving != null) redrawPending = true;
         else render(focusKey());
+    }
+
+    /** Stills say more than banners: these tiles are a third wider than the app tiles, and 16:9. */
+    private int watchW() {
+        return tileW * 4 / 3;
+    }
+
+    private int watchH() {
+        return watchW() * 9 / 16;
     }
 
     private View watchRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        if (watching.isEmpty()) {
-            TextView t = text(watchNote, 12, theme.dimFg);
-            t.setPadding(0, dp(6), 0, dp(6));
-            row.addView(t);
+        if (watching.isEmpty()) { // a note you can act on: OK signs in, or asks again
+            LinearLayout b = box();
+            b.addView(text(watchNote, 12, theme.fg));
+            boolean signIn = prefs.getString("jf_token", null) == null || watchNote.contains("sign");
+            tile(b, new Tile("watch:note", signIn ? this::jellyfinSheet : () -> {
+                watchPrint = "";
+                fetchWatching();
+            }, null), true);
+            row.addView(b, gapParams(-2, -2));
         }
-        for (Jellyfin.Item it : watching) row.addView(watchTile(it), gapParams(dp(tileW), dp(tileH)));
+        for (Jellyfin.Item it : watching) row.addView(watchTile(it), gapParams(dp(watchW()), dp(watchH())));
         return hrow(row);
     }
 
@@ -1862,7 +1897,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void loadStill(Jellyfin.Item it, String key) {
         Jellyfin jf = jellyfin(true);
         if (jf == null || it.image.isEmpty() || !stillsLoading.add(key)) return;
-        int w = dp(tileW), h = dp(tileH);
+        int w = dp(watchW()), h = dp(watchH());
         io.execute(() -> {
             Bitmap b = null;
             try {
@@ -1969,8 +2004,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 String[] sc = jf.quickConnectStart();
                 ui.post(() -> {
                     if (!sheetOpen || seq != sheetSeq) return;
-                    sheet("jellyfin · quick connect", Arrays.asList("code · " + sc[1],
-                            "approve it in jellyfin: your profile › quick connect", "waiting for it…"), 0, i -> {
+                    String code = sc[1].length() == 6 ? sc[1].substring(0, 3) + " " + sc[1].substring(3) : sc[1];
+                    sheet("quick connect · " + code, Arrays.asList("your code · " + code,
+                            "in jellyfin · profile › quick connect", "waiting for the ok…"), 0, i -> {
                     }, null, this::jellyfinSheet);
                     pollQuickConnect(jf, sc[0], sheetSeq, System.currentTimeMillis() + 5 * 60_000);
                 });
@@ -2256,7 +2292,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     private View appTile(Apps.App a, String kind, int h) {
         AppTile t = new AppTile(a.pkg, a.label.toLowerCase(Locale.ROOT),
-                new Tile(kind + ":" + a.pkg, () -> launch(a), () -> appMenu(a)), h);
+                new Tile(kind + ":" + a.pkg, () -> launch(a), () -> appMenu(a, kind.equals("recent"))), h);
         AppTile prev = appTiles.put(a.pkg, t);
         if (prev != null) twinTiles.add(prev);
         return t.v;
@@ -2487,6 +2523,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             restyle(a.v);
         }
         if (m != null) restyle(findTile(keyOf(m)));
+        if (redrawPending && built && started && !sheetOpen) render(focusKey()); // a list that came in meanwhile
     }
 
     // ---- settings sheets --------------------------------------------------------------------------------------
@@ -2745,6 +2782,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         items.add(tv ? "then · " + (haDo ? "\"sleep\" list, tv sleeps" : "the tv sleeps")
                 : haDo ? "then · \"sleep\" list (tv: adb grant)"
                 : "then · nothing yet (see README)");
+        if (tv) items.add("give back the tv-sleep permission"); // adb can't take it away again: only ksar itself can
         long left = SleepReceiver.minutesLeft(this);
         int at = 0;
         if (left >= 0) for (int i = 1; i < minutes.length; i++) if (Math.abs(minutes[i] - left) < Math.abs(minutes[at] - left)) at = i;
@@ -2752,6 +2790,14 @@ public class HomeActivity extends Activity implements Ha.Listener {
             if (i < minutes.length) {
                 SleepReceiver.set(this, minutes[i] * 60_000L);
                 updateClock();
+            } else if (tv && i == items.size() - 1) {
+                try {
+                    getSystemService(android.app.admin.DevicePolicyManager.class)
+                            .removeActiveAdmin(new ComponentName(this, SleepAdmin.class));
+                } catch (Exception ignored) {
+                }
+                ui.postDelayed(this::sleepSheet, 300); // Android drops it a moment later
+                return;
             }
             settings();
         }, null, this::settings);
@@ -3084,6 +3130,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
         sheet("rows", items, at, i -> {
             if (!rowsOff.remove(ROWS[i])) rowsOff.add(ROWS[i]);
             saveList("rows_off", new ArrayList<>(rowsOff));
+            if (ROWS[i].equals("continue watching") && shown(ROWS[i])) { // it went empty while hidden: ask again
+                watchPrint = "";
+                fetchWatching();
+            }
             render(sheetReturnKey);
             rowsSheet(i);
         }, null, this::settings);
@@ -3256,7 +3306,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         overlay.removeAllViews();
         overlay.setBackgroundColor(0);
         content.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        if (nowShown != nowVisible() || watchDirty) {
+        if (nowShown != nowVisible() || redrawPending) {
             render(sheetReturnKey);
             return;
         }

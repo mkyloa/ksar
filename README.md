@@ -15,7 +15,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Now playing:** shown while something plays.
   - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds and speakers, updated live over the websocket API.
   - **Continue watching:** half-watched films and episodes from Jellyfin, then the next episodes, with how much is left. OK opens the item in Erg.
-  - **Favourites**, then **recent** (the apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
+  - **Favourites**, then **recent** (the other apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
   - **HDMI inputs**, using the names you gave them on the TV.
 - **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red).
 - **Sleep timer:** ⚙ › sleep timer puts the TV to sleep in 15 min to 2 h, after running your own list in Home Assistant (lights off, a night scene…). A countdown sits by the clock, and a note shows a minute before.
@@ -78,8 +78,9 @@ Android only lets an app put the TV to sleep as a "device admin". ksar's asks fo
 
 ```sh
 adb -s <tv-ip>:5555 shell dpm set-active-admin io.github.mkyloa.ksar/.SleepAdmin
-# undo (needed before uninstalling ksar): … dpm remove-active-admin io.github.mkyloa.ksar/.SleepAdmin
 ```
+
+Android won't uninstall an app that holds a device admin, and `adb` can't take one away again. To undo it, use ⚙ › sleep timer › give back the tv-sleep permission, before you uninstall ksar.
 
 Without it the timer still runs the config's `sleep` list, for example a script that turns the TV off through Home Assistant. The alarms are inexact (exact ones need yet another permission), so the TV may sleep a minute or two after the time.
 
@@ -170,7 +171,7 @@ The keys, with comments (`config.example.json` is a plain starting point):
     { "id": "weather.forecast_home", "name": "out" } ],
   "jellyfin": "http://jellyfin.local:8096", // continue watching; sign in on the TV with ⚙ › jellyfin
   "jellyfin_app": "",                     // what its tiles open: Erg by default, then the official Jellyfin app
-  "sleep": ["script.goodnight"],          // the sleep timer runs these: scenes/scripts run, buttons press, the rest turns off
+  "sleep": ["script.goodnight"],          // the sleep timer: scenes/scripts run, buttons press, covers close, locks lock, speakers pause, the rest turns off
   "network": true,                        // false hides the network mark in the top bar
   "inputs": true,                         // HDMI row
   "now_playing": true,                    // needs the one-time grant above
