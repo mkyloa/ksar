@@ -73,7 +73,7 @@ jobs:
         if: always()
         with:
           name: smoke-screenshot
-          path: build/smoke.png
+          path: build/smoke*.png
           if-no-files-found: ignore
 
   release:

@@ -33,8 +33,18 @@ $A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PK
 $A exec-out screencap -p > build/smoke.png || true
 key HOME
 sleep 2
-if [ "${SMOKE_HOME:-}" = 1 ]; then # Home must bring ksar back
-  $A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PKG || { echo "Home didn't bring ksar back"; exit 1; }
+if [ "${SMOKE_HOME:-}" = 1 ]; then # Home must bring ksar back (a slow emulator gets 10 s)
+  back=no
+  for i in 1 2 3 4 5; do
+    $A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PKG && { back=yes; break; }
+    sleep 2
+  done
+  if [ $back = no ]; then
+    echo "Home didn't bring ksar back. In front:"; $A shell dumpsys activity activities | grep -m1 topResumedActivity
+    echo "home role:"; $A shell cmd role get-role-holders android.app.role.HOME
+    $A exec-out screencap -p > build/smoke-home.png || true
+    exit 1
+  fi
 fi
 if $A logcat -d -b crash | grep -q "$PKG"; then
   echo "ksar crashed:"; $A logcat -d -b crash | grep -A20 "FATAL EXCEPTION" | head -40; exit 1
