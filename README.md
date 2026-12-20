@@ -12,9 +12,10 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Start time:** 0.5 s from cold, 70 ms when it's already running.
   - **Compared with:** the stock Google TV launcher was ~54 MB and Projectivy 41–53 MB plus swap, on the same TV or emulator.
 - **Rows:**
-  - **Now playing:** shown while something plays.
-  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds and speakers, updated live over the websocket API.
+  - **Now playing:** shown while something plays, with its cover, a progress bar and the time left.
+  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds and speakers, updated live over the websocket API. A colour light's bar takes its colour, and "turn all off" can be undone for 10 s.
   - **Continue watching:** half-watched films and episodes from Jellyfin, then the next episodes, with how much is left. OK opens the item in Erg.
+  - **Recently added:** the newest unwatched films and shows on Jellyfin (a show's new episodes as one tile).
   - **Favourites**, then **recent** (the other apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
   - **HDMI inputs**, using the names you gave them on the TV.
 - **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red).
@@ -107,7 +108,8 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | thermostat | off / back on | left/right sets the target in the device's steps (`◀ 21.5° ▶`). The tile reads `20.3° → 21.5°`: the room now, then the target. |
 | blind / cover | open / close | left/right sets the position in 10% steps |
 | speaker (media player) | play / pause, or wake it | left/right sets the volume in 2% steps |
-| continue watching | the item's page in Erg | open, refresh the list, hide the row |
+| continue watching / recently added | the item's page in Erg | open, refresh the list, hide the row |
+| turn all off | every light and switch off; for 10 s after, OK turns them back on as they were (`undo all off`) | |
 | scene / script / button | run (stops a running script) | move the tile with left/right |
 | vacuum | start, or send it back to the dock while it's cleaning | move the tile with left/right |
 | input | switch the TV to it | |
@@ -115,7 +117,7 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | app | open | menu: add to favourites, put in row, hide, app info |
 | ⚙ (top right) | settings in three sections: look (theme, wallpaper, app size, tiles, tile background, tile borders), home screen (favourites, alignment, rows, hidden apps, phone apps, at power-on) and system. Each line shows its current value; Back in a sub-menu returns to settings. | |
 
-Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite. The number keys jump to rows: 1–9 match the markers in the top bar, 0 goes to ⚙.
+Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite. The number keys jump to rows: 1–9 match the markers in the top bar, 0 goes to ⚙. Up and Down return to the tile you were last on in a row, not just the nearest one.
 
 **Your own rows:** "put in row" offers the rows you already have, then names for a new one: streaming, music, games, tools, kids, tv, plus any names listed under `categories` in the config. A row appears with its first app and disappears when its last app leaves. An app lives in one place: favourites, one row, or the apps grid.
 
