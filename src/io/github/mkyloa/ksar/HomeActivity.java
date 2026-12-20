@@ -108,7 +108,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private FrameLayout root, overlay;
     private LinearLayout content;
     private ScrollView scroll;
-    private TextView clock, haInfo, statusTv, nowTitle, nowSub;
+    private TextView clock, haInfo, statusTv, nowTitle, nowSub, netTv;
+    private String net = "";                        // "eth", "wifi ▂▄▆█" or "offline"
+    private android.net.ConnectivityManager.NetworkCallback netCb;
     private final List<View> rows = new ArrayList<>();       // focusable rows top to bottom; the markers follow them
     private final List<TextView> markers = new ArrayList<>();
     private boolean built, started;
@@ -286,6 +288,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (importRestore()) built = false;
         boolean appsChanged = refreshApps() | refreshInputs() | refreshRecent();
         startMedia();
+        startNet();
         if (!built || appsChanged || watchDirty) render(built ? focusKey() : null);
         ui.post(tick);
         fetchConfig();
@@ -305,6 +308,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         endModes();
         stopHa();
         stopMedia();
+        stopNet();
     }
 
     @Override
@@ -791,7 +795,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             haInfo.setTextColor(theme.dimFg);
         } else if (!"connected".equals(haStatus)) {
             haInfo.setText("ha · " + (haStatus.isEmpty() ? "offline" : haStatus));
-            haInfo.setTextColor("token rejected".equals(haStatus) ? theme.red : theme.dimFg);
+            // red once it has failed at least once (reconnecting) or refuses us; not while it's first connecting
+            haInfo.setTextColor("token rejected".equals(haStatus) || haStatus.startsWith("reconnect") ? theme.red : theme.dimFg);
         } else {
             // with the lights row on screen its last tile says how many are on; the top bar only steps in without it
             haInfo.setText(shown("lights") ? "" : on > 0 ? "● " + on + " on" : "○ all off");
@@ -1235,6 +1240,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             }
         }
         updateClock();
+        updateNet();
         updateHaInfo();
         updateStatus();
         updateNow();
@@ -1294,6 +1300,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         statusTv.setPadding(dp(showMarkers ? 14 : 0), 0, 0, 0);
         left.addView(statusTv);
         clock = text("", 13, theme.fg);
+        netTv = text("", 12, theme.dimFg);
+        netTv.setPadding(0, 0, dp(14), 0);
+        right.addView(netTv);
         haInfo = text("", 12, theme.dimFg);
         haInfo.setPadding(0, 0, dp(12), 0);
         right.addView(haInfo);
@@ -3407,6 +3416,66 @@ public class HomeActivity extends Activity implements Ha.Listener {
             v = p instanceof View ? (View) p : null;
         }
         return false;
+    }
+
+    // ---- network (top bar) --------------------------------------------------------------------------------------
+
+    /** Follows the default network while the home screen is up; config "network": false hides the mark. */
+    private void startNet() {
+        if (netCb != null || !config.optBoolean("network", true)) return;
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        if (cm == null) return;
+        net = cm.getActiveNetwork() == null ? "offline" : net;
+        netCb = new android.net.ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities c) {
+                String s;
+                if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) s = "eth";
+                else if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
+                    int dbm = c.getSignalStrength(); // Integer.MIN_VALUE when unknown
+                    int bars = dbm == Integer.MIN_VALUE ? 4 : dbm >= -55 ? 4 : dbm >= -67 ? 3 : dbm >= -75 ? 2 : 1;
+                    s = "wifi " + "▂▄▆█".substring(0, bars);
+                } else s = "net";
+                if (!c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) s += " · no internet";
+                setNet(s);
+            }
+
+            @Override
+            public void onLost(android.net.Network n) {
+                setNet("offline");
+            }
+        };
+        try {
+            cm.registerDefaultNetworkCallback(netCb, ui);
+        } catch (Exception e) {
+            netCb = null;
+        }
+        updateNet();
+    }
+
+    private void stopNet() {
+        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+        if (netCb != null && cm != null) try {
+            cm.unregisterNetworkCallback(netCb);
+        } catch (Exception ignored) {
+        }
+        netCb = null;
+    }
+
+    private void setNet(String s) {
+        if (s.equals(net)) return;
+        net = s;
+        updateNet();
+    }
+
+    private void updateNet() {
+        if (netTv == null) return;
+        boolean off = !config.optBoolean("network", true);
+        netTv.setVisibility(off || net.isEmpty() ? View.GONE : View.VISIBLE);
+        netTv.setText(net);
+        // only trouble gets colour; a normal connection stays quiet
+        netTv.setTextColor(net.equals("offline") || net.endsWith("no internet") ? theme.red
+                : net.startsWith("wifi ") && net.length() <= "wifi ▂".length() ? theme.yellow : theme.dimFg);
     }
 
     // ---- clock ------------------------------------------------------------------------------------------------

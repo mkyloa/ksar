@@ -6,6 +6,8 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The network mark in the top bar (wifi strength, ethernet, offline). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- To ask Android to uninstall an app (⚙ › all apps); Android still shows its own confirmation. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
