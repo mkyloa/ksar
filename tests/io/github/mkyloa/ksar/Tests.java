@@ -58,6 +58,19 @@ public final class Tests {
         eq("speaker", "media_pause", SleepReceiver.service("media_player"));
         eq("light", "turn_off", SleepReceiver.service("light"));
 
+        // door, window and motion sensors in words
+        eq("door open", "open", HomeActivity.sensorWord("door", true));
+        eq("window closed", "closed", HomeActivity.sensorWord("window", false));
+        eq("motion", "detected", HomeActivity.sensorWord("motion", true));
+        eq("leak", "wet", HomeActivity.sensorWord("moisture", true));
+        eq("no class", "off", HomeActivity.sensorWord("", false));
+
+        // the "new" mark: installed after ksar, in the last 3 days
+        long day = 24 * 3600_000L, now = 100 * day;
+        eq("new app", "true", String.valueOf(HomeActivity.newApp(now - day, 10 * day, now)));
+        eq("old app", "false", String.valueOf(HomeActivity.newApp(now - 4 * day, 10 * day, now)));
+        eq("there before ksar", "false", String.valueOf(HomeActivity.newApp(now - day, now - day / 2, now)));
+
         System.out.println(failed == 0 ? "ok · " + run + " checks" : failed + " of " + run + " checks failed");
         System.exit(failed == 0 ? 0 : 1);
     }

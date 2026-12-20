@@ -15,7 +15,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Compared with:** the stock Google TV launcher was ~54 MB and Projectivy 41–53 MB plus swap, on the same TV or emulator.
 - **Rows:**
   - **Now playing:** shown while something plays, with its cover, a progress bar and the time left.
-  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds and speakers, updated live over the websocket API. A colour light's bar takes its colour, and "turn all off" can be undone for 10 s.
+  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds, speakers, locks and door, window or motion sensors, updated live over the websocket API. A colour light's bar takes its colour, and "turn all off" can be undone for 10 s.
   - **Continue watching:** half-watched films and episodes from Jellyfin, then the next episodes, with how much is left. OK opens the item in Erg.
   - **Recently added:** the newest unwatched films and shows on Jellyfin (a show's new episodes as one tile).
   - **Favourites**, then **recent** (the other apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
@@ -29,7 +29,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
 - **At power-on:** open a chosen app or HDMI input when the TV boots or wakes on the home screen.
 - **Configured from the couch:** reorder, hide and favourite apps, pick which rows the home screen shows, and change size, tiles and theme with the remote. The Home Assistant tiles come from one JSON file that Home Assistant serves.
 
-Status: **experimental (v0.1)**. Tested on one TV so far. Android TV 14 (API 34) or newer only.
+Status: in daily use on one TV (a TCL on Google TV 14); see [releases](https://github.com/mkyloa/ksar/releases) for the current version. Android TV 14 (API 34) or newer only.
 
 ## Install
 
@@ -135,6 +135,8 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | speaker (media player) | play / pause, or wake it | left/right sets the volume in 2% steps |
 | continue watching / recently added | the item's page in Erg | open, refresh the list, hide the row |
 | turn all off | every light and switch off; for 10 s after, OK turns them back on as they were (`undo all off`) | |
+| lock | locks it. Unlocking is never one press: OK on a locked door only says "hold ok to unlock" | a menu with **move tile** first, then unlock (or lock) |
+| door / window / motion sensor | nothing: it only shows `open`/`closed`, `detected`/`clear`, `wet`/`dry` | move the tile with left/right |
 | scene / script / button | run (stops a running script) | move the tile with left/right |
 | vacuum | start, or send it back to the dock while it's cleaning | move the tile with left/right |
 | input | switch the TV to it | |
@@ -143,6 +145,8 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | ⚙ (top right) | settings in three sections: look (theme, wallpaper, app size, tiles, tile background, tile borders), home screen (favourites, alignment, rows, hidden apps, phone apps, at power-on) and system. Each line shows its current value; Back in a sub-menu returns to settings. | |
 
 Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite. The number keys jump to rows: 1–9 match the markers in the top bar, 0 goes to ⚙. Up and Down return to the tile you were last on in a row, not just the nearest one.
+
+**New apps:** an app installed in the last three days wears a small `new` mark until you first open it from ksar.
 
 **Your own rows:** "put in row" offers the rows you already have, then names for a new one: streaming, music, games, tools, kids, tv, plus any names listed under `categories` in the config. A row appears with its first app and disappears when its last app leaves. An app lives in one place: favourites, one row, or the apps grid.
 
@@ -158,7 +162,7 @@ Back never leaves the home screen. Pressing Home while you're on it jumps back t
 
 **Row order:** ⚙ › row order lists the sections of the home screen. OK picks one up, Up/Down carries it, OK puts it down.
 
-**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers and media players Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
+**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers, media players, locks and door, window, motion, leak and smoke sensors Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
 
 **Wallpaper:** ⚙ › wallpaper picks an image file on the TV, switches back to the config's wallpaper or to none, and sets how much it is dimmed.
 
@@ -191,7 +195,8 @@ The keys, with comments (`config.example.json` is a plain starting point):
     "org.jellyfin.androidtv": { "name": "films", "banner": "/local/ksar/films.png" } },
   "favorites": ["org.jellyfin.androidtv"], // only seeds the first run; reorder on the TV afterwards
   "rooms": [                              // Home Assistant tiles: light, switch, fan, input_boolean, scene, script,
-    { "name": "living room", "lights": [  // button, vacuum, climate, cover and media_player entities
+    { "name": "living room", "lights": [  // button, vacuum, climate, cover, media_player, lock,
+                                          // binary_sensor and sensor entities
       { "id": "light.living_room_ceiling", "name": "ceiling" } ] } ],
   "status": [                             // top bar: a sensor (value + unit) or weather (temperature + state)
     { "id": "sensor.living_room_temperature", "name": "inside" },

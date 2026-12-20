@@ -44,6 +44,7 @@ final class Ha {
         volatile String state = "unavailable";
         volatile int brightness = -1; // 0..255, -1 = none
         volatile String unit = "";
+        volatile String deviceClass = "";         // binary_sensor.*: door, window, motion…
         volatile double temperature = Double.NaN; // weather.*: outside; climate.*: the target
         volatile double current = Double.NaN;     // climate.*: the room's temperature now
         volatile double minT = 7, maxT = 35, stepT = 0.5; // climate.*: what the target may be set to
@@ -407,6 +408,7 @@ final class Ha {
     private static void attrs(Ent e, JSONObject a) {
         if (a.has("brightness")) e.brightness = a.isNull("brightness") ? -1 : a.optInt("brightness", -1);
         if (a.has("unit_of_measurement")) e.unit = a.optString("unit_of_measurement", "");
+        if (a.has("device_class")) e.deviceClass = a.optString("device_class", "");
         if (a.has("temperature")) e.temperature = a.optDouble("temperature", Double.NaN);
         if (a.has("current_temperature")) e.current = a.optDouble("current_temperature", Double.NaN);
         if (a.has("min_temp")) e.minT = a.optDouble("min_temp", e.minT);

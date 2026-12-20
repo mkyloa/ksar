@@ -59,6 +59,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -174,6 +175,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         @Override
         public void onReceive(android.content.Context c, Intent i) {
             appsPrint = null; // even with the same name, its banner or activity may have changed
+            installedAt.clear(); // a reinstall has a new install time
             if (!started || !built) return;
             dismissSheet();
             endModes();
@@ -941,10 +943,34 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 boolean asleep = e == null || "off".equals(e.state) || "standby".equals(e.state);
                 ha.call("media_player", asleep ? "turn_on" : "media_play_pause", json("entity_id", id), id);
                 break;
+            case "lock": // OK only locks: unlocking a door takes a long press and a second OK
+                if (e != null && ("locked".equals(e.state) || "locking".equals(e.state))) {
+                    t.flash("hold ok to unlock");
+                    return;
+                }
+                ha.call("lock", "lock", json("entity_id", id), id);
+                break;
+            case "binary_sensor":
+            case "sensor":
+                return; // nothing to do: they only show what they read
             default: // light, switch, fan, input_boolean, cover (open / close)
                 ha.call(d, "toggle", json("entity_id", id), id);
         }
         t.expect();
+    }
+
+    /** Long press on a lock: unlock (or lock), or move the tile. Moving comes first, so a stray OK never unlocks. */
+    private void lockMenu(LightTile t) {
+        Ha.Ent e = ent(t.id);
+        boolean locked = e != null && ("locked".equals(e.state) || "locking".equals(e.state));
+        sheet(t.name.toLowerCase(Locale.ROOT) + " · " + (e == null ? "…" : e.state), Arrays.asList("move tile", locked ? "unlock" : "lock"), 0, i -> {
+            closeSheet();
+            if (i == 0) startMove("light:" + t.id);
+            else if (ha != null) {
+                ha.call("lock", locked ? "unlock" : "lock", json("entity_id", t.id), t.id);
+                t.expect();
+            }
+        }, null, this::closeSheet);
     }
 
     /** Tiles with something to set with left/right after a long press: brightness, target, position, volume. */
@@ -1111,6 +1137,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         try {
             startActivity(Apps.launchIntent(getPackageManager(), a));
             remember(a.pkg);
+            seenNew(a.pkg);
         } catch (Exception ignored) {
         }
     }
@@ -2548,7 +2575,64 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 new Tile(kind + ":" + a.pkg, () -> launch(a), () -> appMenu(a, kind.equals("recent"))), h);
         AppTile prev = appTiles.put(a.pkg, t);
         if (prev != null) twinTiles.add(prev);
+        if (isNew(a.pkg)) {
+            TextView b = text("new", 10, theme.bg);
+            b.setBackgroundColor(theme.accent);
+            b.setPadding(dp(5), 0, dp(5), dp(1));
+            b.setTag("new");
+            t.v.addView(b, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        }
         return t.v;
+    }
+
+    private final Map<String, Long> installedAt = new HashMap<>(); // package → first install time, 0 = unknown
+    private static final long NEW_FOR = 3 * 24 * 3600_000L;
+
+    /** Installed in the last 3 days, after ksar itself, and not opened from ksar yet. */
+    private boolean isNew(String pkg) {
+        Long at = installedAt.get(pkg);
+        if (at == null) {
+            try {
+                at = getPackageManager().getPackageInfo(pkg, 0).firstInstallTime;
+            } catch (Exception e) {
+                at = 0L;
+            }
+            installedAt.put(pkg, at);
+        }
+        Long own = installedAt.get(getPackageName());
+        if (own == null) {
+            try {
+                own = getPackageManager().getPackageInfo(getPackageName(), 0).firstInstallTime;
+            } catch (Exception e) {
+                own = 0L;
+            }
+            installedAt.put(getPackageName(), own);
+        }
+        return newApp(at, own, System.currentTimeMillis()) && !prefs.getStringSet("opened_new", Collections.emptySet()).contains(pkg);
+    }
+
+    static boolean newApp(long installed, long ksarInstalled, long now) {
+        return installed > ksarInstalled && now - installed < NEW_FOR;
+    }
+
+    /** Opened once: the mark goes, from every tile of the app. */
+    private void seenNew(String pkg) {
+        if (!isNew(pkg)) return;
+        Set<String> s = new HashSet<>();
+        long now = System.currentTimeMillis();
+        for (String p : prefs.getStringSet("opened_new", Collections.emptySet())) { // keep only marks that still matter
+            Long at = installedAt.get(p);
+            if (at != null && now - at < NEW_FOR) s.add(p);
+        }
+        s.add(pkg);
+        prefs.edit().putStringSet("opened_new", s).apply();
+        List<AppTile> all = new ArrayList<>(twinTiles);
+        if (appTiles.get(pkg) != null) all.add(appTiles.get(pkg));
+        for (AppTile t : all) {
+            if (!t.key.equals(pkg)) continue;
+            View b = t.v.findViewWithTag("new");
+            if (b != null) t.v.removeView(b);
+        }
     }
 
     private interface Art {
@@ -2659,7 +2743,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             tp.topMargin = dp(6);
             v.addView(track, tp);
             // long-press: adjust it (hold OK once more to move the tile); what has nothing to adjust goes straight to moving
-            tile(v, new Tile("light:" + id, () -> act(this), adjustable(id) ? () -> startAdjust(this) : () -> startMove("light:" + id)), true);
+            tile(v, new Tile("light:" + id, () -> act(this), adjustable(id) ? () -> startAdjust(this)
+                    : domain(id).equals("lock") ? () -> lockMenu(this) : () -> startMove("light:" + id)), true);
         }
 
         /** After OK: if HA hasn't reported any change within 6 s, say so on the tile. */
@@ -2735,6 +2820,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 pct = Math.max(0, vol);
                 st = (on ? "▶ " : "") + e.state.replace('_', ' ') + (vol >= 0 && !"off".equals(e.state) ? " · " + vol + "%" : "");
                 adjVal = vol >= 0 ? "vol " + vol + "%" : "no volume";
+            } else if (d.equals("lock")) { // unlocked or jammed is what needs noticing
+                on = !"locked".equals(e.state);
+                st = e.state;
+            } else if (d.equals("binary_sensor")) {
+                on = e.on();
+                st = sensorWord(e.deviceClass, on);
             } else st = e.state + (e.unit.isEmpty() ? "" : " " + e.unit);
             if (adj) st = "◀ " + (adjVal == null ? "" : adjVal) + " ▶";
             boolean bad = flash != null && !adj;
@@ -2752,6 +2843,24 @@ public class HomeActivity extends Activity implements Ha.Listener {
             ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = full ? pct : 0;
             ((LinearLayout.LayoutParams) rest.getLayoutParams()).weight = full ? 100 - pct : 100;
             bar.requestLayout();
+        }
+    }
+
+    /** A binary sensor's state in words: a door is open or closed, motion is detected or clear. */
+    static String sensorWord(String cls, boolean on) {
+        switch (cls) {
+            case "door": case "garage_door": case "window": case "opening":
+                return on ? "open" : "closed";
+            case "motion": case "occupancy": case "presence": case "moving": case "sound": case "vibration":
+                return on ? "detected" : "clear";
+            case "moisture":
+                return on ? "wet" : "dry";
+            case "lock":
+                return on ? "unlocked" : "locked";
+            case "smoke": case "gas": case "carbon_monoxide": case "safety": case "problem": case "tamper":
+                return on ? "alert" : "ok";
+            default:
+                return on ? "on" : "off";
         }
     }
 
@@ -2871,7 +2980,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     private List<String[]> lightCands = new ArrayList<>(); // {entity, room, name}: the row's own first, then the rest of HA
     private boolean lightsDirty;
-    private static final String PICKABLE = "'light','switch','fan','input_boolean','scene','script','button','input_button','vacuum','climate','cover','media_player'";
+    private static final String SENSORS = "'door','garage_door','window','opening','motion','occupancy','moisture','smoke','gas','carbon_monoxide'";
+    private static final String PICKABLE = "'light','switch','fan','input_boolean','scene','script','button','input_button','vacuum','climate','cover','media_player','lock'";
 
     /** ⚙ › lights: asks Home Assistant what there is (one small request), then a tick list. */
     private void lightsSheet() {
@@ -2893,7 +3003,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 c.setDoOutput(true);
                 c.setRequestProperty("Authorization", "Bearer " + token);
                 c.setRequestProperty("Content-Type", "application/json");
-                String tpl = "{% for s in states if s.domain in [" + PICKABLE + "] %}{{ s.entity_id }}\t{{ area_name(s.entity_id) or '' }}\t{{ s.name }}\n{% endfor %}";
+                String tpl = "{% for s in states if s.domain in [" + PICKABLE + "] or s.domain == 'binary_sensor' and s.attributes.get('device_class') in [" + SENSORS + "] %}{{ s.entity_id }}\t{{ area_name(s.entity_id) or '' }}\t{{ s.name }}\n{% endfor %}";
                 c.getOutputStream().write(json("template", tpl).toString().getBytes(StandardCharsets.UTF_8));
                 if (c.getResponseCode() == 200) {
                     for (String line : read(c.getInputStream()).split("\n")) {
