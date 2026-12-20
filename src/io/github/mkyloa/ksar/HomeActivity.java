@@ -79,7 +79,7 @@ import java.util.function.IntConsumer;
  */
 public class HomeActivity extends Activity implements Ha.Listener {
     private static final int GAP = 10, SIDE = 40; // dp
-    private static final String[] ROWS = {"now playing", "lights", "continue watching", "favourites", "recent", "apps", "inputs"};
+    private static final String[] ROWS = {"now playing", "lights", "continue watching", "recently added", "favourites", "recent", "apps", "inputs"};
     private static final String[] SIZES = {"small", "medium", "large"};
     private static final String CONFIG_PATH = "/local/ksar/config.json";
     private static final float ZOOM = 1.04f; // focused tile
@@ -210,7 +210,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private List<TvInputInfo> inputs = new ArrayList<>();
 
     // continue watching: config "jellyfin" is the server; ⚙ › jellyfin signs in with Quick Connect
-    private List<Jellyfin.Item> watching = new ArrayList<>();
+    private List<Jellyfin.Item> watching = new ArrayList<>(), added = new ArrayList<>(); // continue watching, recently added
     private String watchNote = "", watchPrint = "";  // the note stands in for the tiles when something is wrong
     private boolean redrawPending;                  // recent or continue watching changed while it couldn't be redrawn
     private final Map<String, Bitmap> stills = new HashMap<>();
@@ -1232,7 +1232,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
             } else if (!shown(r)) continue;
             else if (r.equals("lights")) section(body, r, lightsRow());
             else if (r.equals("continue watching")) {
-                if (!watching.isEmpty() || !watchNote.isEmpty()) section(body, r, watchRow());
+                if (!watching.isEmpty() || !watchNote.isEmpty()) section(body, r, watchRow(watching, "watch", true));
+            } else if (r.equals("recently added")) { // the note shows here only when continue watching is hidden
+                if (!added.isEmpty() || !watchNote.isEmpty() && !shown("continue watching"))
+                    section(body, r, watchRow(added, "new", true));
             }
             else if (r.equals("favourites")) section(body, r, favsRow());
             else if (r.equals("recent")) {
@@ -1367,7 +1370,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
      * wins; anything it doesn't mention yet goes after its usual neighbour (your own rows follow favourites).
      */
     private List<String> rowOrder() {
-        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "continue watching", "favourites", "recent"));
+        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "continue watching", "recently added", "favourites", "recent"));
         for (String c : cats.keySet()) usual.add("cat:" + c);
         usual.addAll(Arrays.asList("apps", "inputs"));
         List<String> saved = new ArrayList<>(), out = new ArrayList<>();
@@ -1410,7 +1413,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     /** A heading and its row. With centred rows the heading starts where the row's first tile does. */
     private void section(LinearLayout body, String name, View r) {
-        if (pinApps && !spaced && !name.equals("lights") && !name.equals("now playing") && !name.equals("continue watching")) {
+        if (pinApps && !spaced && !name.equals("lights") && !name.equals("now playing") && !name.equals("continue watching")
+                && !name.equals("recently added")) {
             spaced = true; // the first row of apps: whatever room is left on the screen goes above it
             body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -1854,21 +1858,22 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return prefs.getString("jf_name", "signed in").toLowerCase(Locale.ROOT);
     }
 
-    /** Asks Jellyfin what's half-watched (each time the home screen comes up); the row follows. */
+    /** Asks Jellyfin what's half-watched and what's new (each time the home screen comes up); the rows follow. */
     private void fetchWatching() {
         Jellyfin jf = jellyfin(true);
-        if (jf == null || !shown("continue watching")) {
-            setWatching(new ArrayList<>(), "");
+        boolean cw = shown("continue watching"), ra = shown("recently added");
+        if (jf == null || !cw && !ra) {
+            setWatching(new ArrayList<>(), new ArrayList<>(), "");
             return;
         }
         if (prefs.getString("jf_token", null) == null) {
-            setWatching(new ArrayList<>(), "not signed in to jellyfin · OK signs in");
+            setWatching(new ArrayList<>(), new ArrayList<>(), "not signed in to jellyfin · OK signs in");
             return;
         }
         String uid = prefs.getString("jf_uid", null);
         int w = Math.max(dp(watchW()), 320);
         io.execute(() -> {
-            List<Jellyfin.Item> got = null;
+            List<Jellyfin.Item> got = null, added = null;
             String note = "";
             try {
                 String u = uid;
@@ -1877,34 +1882,40 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     ui.post(() -> prefs.edit().putString("jf_uid", me).apply());
                     u = me;
                 }
-                got = jf.continueWatching(u, 12, w);
+                got = cw ? jf.continueWatching(u, 12, w) : new ArrayList<>();
+                Set<String> there = new HashSet<>();
+                for (Jellyfin.Item i : got) there.add(i.id);
+                added = ra ? jf.latest(u, 12, w, there) : new ArrayList<>(); // nothing twice
             } catch (Jellyfin.Failed f) {
                 // a refused sign-in won't fix itself: say so instead of showing the old tiles
-                if (f.auth) got = new ArrayList<>();
+                if (f.auth) got = added = new ArrayList<>();
                 note = f.auth ? "jellyfin refused the sign-in · OK signs in again" : "jellyfin didn't answer · OK tries again";
             }
-            List<Jellyfin.Item> list = got;
+            List<Jellyfin.Item> list = got, fresh = added;
             String n = note;
-            ui.post(() -> setWatching(list, n));
+            ui.post(() -> setWatching(list, fresh, n));
         });
     }
 
     /** A null list keeps what's there (the server just didn't answer this time). */
-    private void setWatching(List<Jellyfin.Item> list, String note) {
-        if (list == null) {
-            list = watching;
-            if (!list.isEmpty()) note = ""; // last time's tiles beat a passing error
-        }
+    private void setWatching(List<Jellyfin.Item> list, List<Jellyfin.Item> fresh, String note) {
+        if (list == null) list = watching;
+        if (fresh == null) fresh = added;
+        if (!list.isEmpty() || !fresh.isEmpty()) note = ""; // tiles (even last time's) beat a passing error
         StringBuilder p = new StringBuilder(note);
         Set<String> keep = new HashSet<>();
-        for (Jellyfin.Item i : list) {
-            p.append('|').append(i.id).append(' ').append(i.pct).append(i.sub).append(i.image);
-            keep.add(i.id + i.image);
+        for (List<Jellyfin.Item> l : Arrays.asList(list, fresh)) {
+            p.append('#');
+            for (Jellyfin.Item i : l) {
+                p.append('|').append(i.id).append(' ').append(i.pct).append(i.sub).append(i.image);
+                keep.add(i.id + i.image);
+            }
         }
         stills.keySet().retainAll(keep);
         if (p.toString().equals(watchPrint)) return;
         watchPrint = p.toString();
         watching = list;
+        added = fresh;
         watchNote = note;
         // redrawn when the sheet closes, the home screen returns, or a tile stops being adjusted or moved
         if (!built || !started || sheetOpen || adjusting != null || moving != null) redrawPending = true;
@@ -1920,25 +1931,25 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return watchW() * 9 / 16;
     }
 
-    private View watchRow() {
+    private View watchRow(List<Jellyfin.Item> items, String kind, boolean note) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        if (watching.isEmpty()) { // a note you can act on: OK signs in, or asks again
+        if (items.isEmpty() && note) { // a note you can act on: OK signs in, or asks again
             LinearLayout b = box();
             b.addView(text(watchNote, 12, theme.fg));
             boolean signIn = prefs.getString("jf_token", null) == null || watchNote.contains("sign");
-            tile(b, new Tile("watch:note", signIn ? this::jellyfinSheet : () -> {
+            tile(b, new Tile(kind + ":note", signIn ? this::jellyfinSheet : () -> {
                 watchPrint = "";
                 fetchWatching();
             }, null), true);
             row.addView(b, gapParams(-2, -2));
         }
-        for (Jellyfin.Item it : watching) row.addView(watchTile(it), gapParams(dp(watchW()), dp(watchH())));
+        for (Jellyfin.Item it : items) row.addView(watchTile(it, kind), gapParams(dp(watchW()), dp(watchH())));
         return hrow(row);
     }
 
     /** A still from the film or episode, its name on a dark band at the bottom, and how far in you are. */
-    private View watchTile(Jellyfin.Item it) {
+    private View watchTile(Jellyfin.Item it, String kind) {
         FrameLayout v = new FrameLayout(this);
         boolean pics = !tiles.equals("text");
         if (pics) {
@@ -1977,7 +1988,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             track.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 100 - it.pct));
             v.addView(track, new FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM));
         }
-        tile(v, new Tile("watch:" + it.id, () -> openWatch(it), () -> watchMenu(it)), true);
+        tile(v, new Tile(kind + ":" + it.id, () -> openWatch(it), () -> watchMenu(it, kind)), true);
         return v;
     }
 
@@ -2031,7 +2042,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
     }
 
-    private void watchMenu(Jellyfin.Item it) {
+    private void watchMenu(Jellyfin.Item it, String kind) {
         String pkg = watchApp();
         Apps.App a = pkg == null ? null : app(pkg);
         List<String> items = Arrays.asList(
@@ -2044,7 +2055,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 watchPrint = "";
                 fetchWatching();
             } else {
-                rowsOff.add("continue watching");
+                rowsOff.add(kind.equals("new") ? "recently added" : "continue watching");
                 saveList("rows_off", new ArrayList<>(rowsOff));
                 render(null);
             }
@@ -3217,7 +3228,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         sheet("rows", items, at, i -> {
             if (!rowsOff.remove(ROWS[i])) rowsOff.add(ROWS[i]);
             saveList("rows_off", new ArrayList<>(rowsOff));
-            if (ROWS[i].equals("continue watching") && shown(ROWS[i])) { // it went empty while hidden: ask again
+            if ((ROWS[i].equals("continue watching") || ROWS[i].equals("recently added")) && shown(ROWS[i])) { // empty while hidden: ask again
                 watchPrint = "";
                 fetchWatching();
             }

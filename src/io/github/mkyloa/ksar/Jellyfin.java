@@ -80,6 +80,16 @@ final class Jellyfin {
         return out;
     }
 
+    /** Newest unwatched films and shows (a show's new episodes come as one tile), minus what's in {@code skip}. */
+    List<Item> latest(String user, int max, int imgW, Set<String> skip) throws Failed {
+        List<Item> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>(skip);
+        add(out, seen, get("/Items/Latest?userId=" + enc(user) + "&limit=" + (max + skip.size())
+                + "&includeItemTypes=Movie,Episode&isPlayed=false&groupItems=true"
+                + "&enableImageTypes=Primary,Thumb,Backdrop&imageTypeLimit=1&enableUserData=true").optJSONArray("Items"), max, imgW);
+        return out;
+    }
+
     private void add(List<Item> out, Set<String> seen, JSONArray items, int max, int imgW) {
         if (items == null) return;
         for (int i = 0; i < items.length() && out.size() < max; i++) {
@@ -92,6 +102,11 @@ final class Jellyfin {
                 title = it.optString("SeriesName", name);
                 int s = it.optInt("ParentIndexNumber", -1), e = it.optInt("IndexNumber", -1);
                 sub = (s >= 0 && e >= 0 ? "s" + s + "e" + e + " · " : "") + name;
+            } else if (type.equals("Series")) { // new episodes of a show, grouped
+                title = name;
+                JSONObject u = it.optJSONObject("UserData");
+                int n = u == null ? 0 : u.optInt("UnplayedItemCount", 0);
+                sub = n > 1 ? n + " new episodes" : n == 1 ? "a new episode" : "new episodes";
             } else {
                 title = name;
                 int y = it.optInt("ProductionYear", 0);
@@ -201,8 +216,9 @@ final class Jellyfin {
             int code = c.getResponseCode();
             if (code == 401 || code == 403) throw new Failed("token rejected", true, code);
             if (code / 100 != 2) throw new Failed("http " + code, false, code);
-            String s = read(c.getInputStream());
-            return s.trim().startsWith("{") ? new JSONObject(s) : new JSONObject();
+            String s = read(c.getInputStream()).trim();
+            // a few endpoints (/Items/Latest) answer with a bare list: it comes back as {"Items": [...]}
+            return s.startsWith("{") ? new JSONObject(s) : s.startsWith("[") ? new JSONObject().put("Items", new JSONArray(s)) : new JSONObject();
         } catch (Failed f) {
             throw f;
         } catch (Exception e) {
