@@ -775,7 +775,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return ha == null || !"connected".equals(haStatus) ? null : ha.ents.get(id);
     }
 
-    private TextView allCount;  // on the "turn all off" tile
+    private TextView allCount, allLabel;  // on the "turn all off" tile
+    private List<String[]> undoAll;       // what "turn all off" turned off: {id, brightness %, kelvin, rgb}
+    private long undoUntil;               // the tile offers "undo" until then
     private View allBar, allRest;
 
     private void updateHaInfo() {
@@ -788,6 +790,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
         boolean live = "connected".equals(haStatus);
         if (allCount != null) {
+            boolean undo = undoAll != null && System.currentTimeMillis() < undoUntil;
+            allLabel.setText(undo ? "undo all off" : "turn all off");
+            allLabel.setTextColor(undo ? theme.accent : theme.dimFg);
             allCount.setText(!live ? "—" : on > 0 ? on + " on" : "none on");
             allCount.setTextColor(live && on > 0 ? theme.yellow : theme.fg);
             ((LinearLayout.LayoutParams) allBar.getLayoutParams()).weight = live && of > 0 ? on * 100 / of : 0;
@@ -928,17 +933,53 @@ public class HomeActivity extends Activity implements Ha.Listener {
         t.update();
     }
 
+    /** OK on the last tile: everything off, or (for 10 s after that) everything back as it was. */
+    private void allOffOrUndo() {
+        if (undoAll != null && System.currentTimeMillis() < undoUntil) undoAllOff();
+        else allOff();
+    }
+
     private void allOff() {
         if (ha == null) return;
         Map<String, JSONArray> byDomain = new LinkedHashMap<>();
+        List<String[]> was = new ArrayList<>();
         for (String id : lightIds()) {
             if (!SWITCHY.contains(domain(id))) continue;
+            Ha.Ent e = ent(id);
+            if (e != null && e.on()) was.add(new String[]{id, String.valueOf(e.pct()), String.valueOf(e.kelvin), String.valueOf(e.rgb)});
             JSONArray a = byDomain.get(domain(id));
             if (a == null) byDomain.put(domain(id), a = new JSONArray());
             a.put(id);
         }
         for (Map.Entry<String, JSONArray> e : byDomain.entrySet())
             ha.call(e.getKey(), "turn_off", json("entity_id", e.getValue()), null);
+        if (was.isEmpty()) return;
+        undoAll = was;
+        undoUntil = System.currentTimeMillis() + 10_000;
+        updateHaInfo();
+        ui.postDelayed(this::updateHaInfo, 10_050); // the offer goes away
+    }
+
+    /** Each one back on, lights at the brightness and white or colour they had. */
+    private void undoAllOff() {
+        List<String[]> was = undoAll;
+        undoAll = null;
+        updateHaInfo();
+        if (ha == null || was == null) return;
+        for (String[] w : was) {
+            String d = domain(w[0]);
+            JSONObject data = json("entity_id", w[0]);
+            try {
+                if (d.equals("light")) {
+                    int pct = Integer.parseInt(w[1]), k = Integer.parseInt(w[2]), rgb = Integer.parseInt(w[3]);
+                    if (pct > 0) data.put("brightness_pct", pct);
+                    if (k > 0) data.put("color_temp_kelvin", k);
+                    else if (rgb >= 0) data.put("rgb_color", new JSONArray().put(rgb >> 16 & 255).put(rgb >> 8 & 255).put(rgb & 255));
+                }
+            } catch (Exception ignored) {
+            }
+            ha.call(d, "turn_on", data, w[0]);
+        }
     }
 
     // ---- apps -------------------------------------------------------------------------------------------------
@@ -1473,7 +1514,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             row.addView(t);
         } else {
             LinearLayout off = box();
-            off.addView(text("turn all off", 11, theme.dimFg)); // what OK does; below it, how many are on now
+            off.addView(allLabel = text("turn all off", 11, theme.dimFg)); // what OK does; below it, how many are on now
             off.addView(allCount = text("", 14, theme.fg));
             LinearLayout track = new LinearLayout(this); // the share of them that is on
             track.setOrientation(LinearLayout.HORIZONTAL);
@@ -1485,7 +1526,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             tp.topMargin = dp(6);
             off.addView(track, tp);
             off.setMinimumWidth(dp(110));
-            tile(off, new Tile("alloff", this::allOff, null), true);
+            tile(off, new Tile("alloff", this::allOffOrUndo, null), true);
             row.addView(off, gapParams(-2, -2));
         }
         return hrow(row);
