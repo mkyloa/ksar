@@ -2532,6 +2532,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             settings();
         });
         add.accept("at power-on · " + autoName(prefs.getString("auto", "")), this::autoSheet);
+        long left = SleepReceiver.minutesLeft(this);
+        add.accept("sleep timer · " + (left < 0 ? "off" : "in " + mins(left)), this::sleepSheet);
         add.accept("# system", null);
         add.accept("reload config", () -> {
             closeSheet();
@@ -2720,6 +2722,31 @@ public class HomeActivity extends Activity implements Ha.Listener {
             startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (Exception ignored) {
         }
+    }
+
+    private static String mins(long m) {
+        return m >= 60 ? m / 60 + " h" + (m % 60 == 0 ? "" : " " + m % 60 + " min") : m + " min";
+    }
+
+    /** ⚙ › sleep timer: how long until the TV sleeps (and config "sleep" runs in Home Assistant), or off. */
+    private void sleepSheet() {
+        int[] minutes = {0, 15, 30, 45, 60, 90, 120};
+        boolean tv = SleepReceiver.canSleep(this), haDo = config.optJSONArray("sleep") != null;
+        List<String> items = new ArrayList<>();
+        for (int m : minutes) items.add(m == 0 ? "off" : "in " + mins(m));
+        items.add(tv ? "then · the tv sleeps" + (haDo ? " after the config's \"sleep\" list" : "")
+                : haDo ? "then · the config's \"sleep\" list (tv sleep needs the adb grant)"
+                : "nothing to do yet: grant tv sleep over adb or add \"sleep\" to the config");
+        long left = SleepReceiver.minutesLeft(this);
+        int at = 0;
+        if (left >= 0) for (int i = 1; i < minutes.length; i++) if (Math.abs(minutes[i] - left) < Math.abs(minutes[at] - left)) at = i;
+        sheet("sleep timer" + (left < 0 ? "" : " · " + mins(left) + " left"), items, at, i -> {
+            if (i < minutes.length) {
+                SleepReceiver.set(this, minutes[i] * 60_000L);
+                updateClock();
+            }
+            settings();
+        }, null, this::settings);
     }
 
     private int fontAt() {
@@ -3493,7 +3520,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         Date d = new Date();
         String date = new SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(d);
         String time = new SimpleDateFormat(DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm a", Locale.getDefault()).format(d);
-        clock.setText((date + "   " + time).toLowerCase(Locale.getDefault()));
+        long sleep = SleepReceiver.minutesLeft(this);
+        clock.setText((date + "   " + time + (sleep < 0 ? "" : "   ☾ " + mins(sleep))).toLowerCase(Locale.getDefault()));
     }
 
     // ---- helpers ----------------------------------------------------------------------------------------------

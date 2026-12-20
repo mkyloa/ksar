@@ -71,6 +71,20 @@
             </intent-filter>
         </activity>
 
+        <!-- The sleep timer's two alarms; nothing else can send to it. -->
+        <receiver android:name=".SleepReceiver" android:exported="false" />
+
+        <!-- Lets the sleep timer put the TV to sleep: one policy, "lock the screen". Off until granted over adb. -->
+        <receiver
+            android:name=".SleepAdmin"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/sleep_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Only so Android shares the active media sessions ("now playing"); off until granted over adb. -->
         <service
             android:name=".MediaListener"
