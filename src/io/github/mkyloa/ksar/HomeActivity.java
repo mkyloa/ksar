@@ -108,7 +108,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private FrameLayout root, overlay;
     private LinearLayout content;
     private ScrollView scroll;
-    private TextView clock, haInfo, statusTv, nowTitle, nowSub, netTv;
+    private TextView clock, haInfo, statusTv, nowTitle, nowSub, nowTime, netTv;
+    private ImageView nowArt;
+    private View nowBar, nowRest, nowTrack;
+    private String nowArtKey;                       // which picture the art view holds, so it isn't redrawn every second
+    private final Runnable nowTick = this::updateNowProgress;
     private String net = "";                        // "eth", "wifi ▂▄▆█" or "offline"
     private android.net.ConnectivityManager.NetworkCallback netCb;
     private final List<View> rows = new ArrayList<>();       // focusable rows top to bottom; the markers follow them
@@ -307,6 +311,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         started = false;
         stoppedAt = android.os.SystemClock.elapsedRealtime();
         ui.removeCallbacks(tick);
+        ui.removeCallbacks(nowTick);
         dismissSheet(); // also undoes an unsaved theme preview
         endModes();
         stopHa();
@@ -1206,7 +1211,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         stillViews.clear();
         rows.clear();
         rowNames.clear();
-        nowTitle = nowSub = null;
+        nowTitle = nowSub = nowTime = null;
+        nowArt = null;
+        nowArtKey = null;
         redrawPending = false;
         applyBackground();
 
@@ -1711,12 +1718,74 @@ public class HomeActivity extends Activity implements Ha.Listener {
         Apps.App a = app(media.getPackageName());
         String src = a == null ? media.getPackageName() : a.label;
         nowSub.setText(((who == null || who.length() == 0 ? "" : who + " · ") + src).toLowerCase(Locale.ROOT));
+        // the cover: whatever picture the player put in its metadata, else the app's own icon
+        Bitmap art = null;
+        if (m != null) for (String key : new String[]{MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_ALBUM_ART,
+                MediaMetadata.METADATA_KEY_DISPLAY_ICON}) {
+            art = m.getBitmap(key);
+            if (art != null) break;
+        }
+        String artKey = art != null ? "m:" + System.identityHashCode(art) : "i:" + media.getPackageName();
+        if (nowArt != null && !artKey.equals(nowArtKey)) {
+            nowArtKey = artKey;
+            if (art != null) {
+                int px = dp(56);
+                float k = Math.min(1f, px * 2f / Math.max(art.getWidth(), art.getHeight())); // keep only what's drawn
+                nowArt.setImageBitmap(k < 1f ? Bitmap.createScaledBitmap(art, Math.round(art.getWidth() * k),
+                        Math.round(art.getHeight() * k), true) : art);
+                nowArt.setPadding(0, 0, 0, 0);
+            } else {
+                try {
+                    nowArt.setImageDrawable(getPackageManager().getApplicationIcon(media.getPackageName()));
+                } catch (Exception e) {
+                    nowArt.setImageDrawable(null);
+                }
+                nowArt.setPadding(dp(8), dp(8), dp(8), dp(8));
+            }
+        }
+        updateNowProgress();
+    }
+
+    /** The bar and "12 min left": counted on from the player's last report while it plays, once a second. */
+    private void updateNowProgress() {
+        ui.removeCallbacks(nowTick);
+        if (nowTime == null || media == null) return;
+        PlaybackState ps = media.getPlaybackState();
+        MediaMetadata m = media.getMetadata();
+        long dur = m == null ? 0 : m.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        long pos = ps == null ? -1 : ps.getPosition();
+        boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+        if (playing && pos >= 0 && ps.getLastPositionUpdateTime() > 0)
+            pos += (long) ((android.os.SystemClock.elapsedRealtime() - ps.getLastPositionUpdateTime()) * ps.getPlaybackSpeed());
+        boolean known = dur > 0 && pos >= 0;
+        nowTrack.setVisibility(known ? View.VISIBLE : View.GONE);
+        nowTime.setVisibility(known ? View.VISIBLE : View.GONE);
+        if (!known) return;
+        pos = Math.min(pos, dur);
+        int pct = (int) (pos * 100 / dur);
+        ((LinearLayout.LayoutParams) nowBar.getLayoutParams()).weight = pct;
+        ((LinearLayout.LayoutParams) nowRest.getLayoutParams()).weight = 100 - pct;
+        nowTrack.requestLayout();
+        long left = (dur - pos) / 1000;
+        nowTime.setText(left >= 3600 ? left / 3600 + " h " + left % 3600 / 60 + " min left"
+                : left >= 60 ? left / 60 + " min left" : left + " s left");
+        if (playing && started) ui.postDelayed(nowTick, 1000);
     }
 
     private View nowRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout b = box();
+        b.setOrientation(LinearLayout.HORIZONTAL);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        nowArt = new ImageView(this);
+        nowArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        nowArt.setBackgroundColor(Theme.alpha(theme.fg, 0.08f));
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(dp(56), dp(56));
+        ap.rightMargin = dp(10);
+        b.addView(nowArt, ap);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
         nowTitle = text("", 14, theme.fg);
         nowTitle.setSingleLine(true);
         nowTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -1724,10 +1793,24 @@ public class HomeActivity extends Activity implements Ha.Listener {
         nowSub.setSingleLine(true);
         nowSub.setEllipsize(TextUtils.TruncateAt.END);
         nowSub.setPadding(0, dp(4), 0, 0);
-        b.addView(nowTitle);
-        b.addView(nowSub);
+        col.addView(nowTitle);
+        col.addView(nowSub);
+        LinearLayout track = new LinearLayout(this);
+        track.setOrientation(LinearLayout.HORIZONTAL);
+        track.setBackgroundColor(Theme.alpha(theme.fg, 0.10f));
+        track.addView(nowBar = new View(this), new LinearLayout.LayoutParams(0, -1, 0));
+        track.addView(nowRest = new View(this), new LinearLayout.LayoutParams(0, -1, 100));
+        nowBar.setBackgroundColor(theme.accent);
+        nowTrack = track;
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
+        tp.topMargin = dp(6);
+        col.addView(track, tp);
+        nowTime = text("", 10, theme.dimFg);
+        nowTime.setPadding(0, dp(3), 0, 0);
+        col.addView(nowTime);
+        b.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
         tile(b, new Tile("now", this::openNow, this::playPause), true);
-        row.addView(b, gapParams(dp(Math.max(tileW * 2 + GAP, 280)), -2));
+        row.addView(b, gapParams(dp(Math.max(tileW * 3 + GAP * 2, 380)), -2));
         return hrow(row);
     }
 
