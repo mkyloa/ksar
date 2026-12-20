@@ -1,18 +1,23 @@
 #!/bin/sh
 # Build the TV launcher APK with the plain Android SDK tools (no Gradle).
-#   ./build.sh            -> build/ksar.apk
-# Needs: JDK 17 (brew install openjdk@17) and the SDK in /opt/homebrew/share/android-commandlinetools.
+#   ./build.sh                  -> build/ksar.apk (version 0.0.0-dev)
+#   VERSION=1.2.0 ./build.sh    -> what CI does for a release
+# Needs: JDK 17 and an Android SDK with build-tools and a platform of API 34 or newer. It looks in ANDROID_SDK_ROOT,
+# ANDROID_HOME, then Homebrew's android-commandlinetools, and takes the newest build-tools and platform it finds.
 set -eu
 cd "$(dirname "$0")"
 
-SDK=${ANDROID_SDK_ROOT:-/opt/homebrew/share/android-commandlinetools}
-BT=$SDK/build-tools/36.0.0
-JAR=$SDK/platforms/android-37.0/android.jar
-export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
-export PATH="$JAVA_HOME/bin:$PATH"
+SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}}
+BT=${BUILD_TOOLS:-$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)}
+JAR=${ANDROID_JAR:-$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)/android.jar}
+[ -f "$JAR" ] && [ -x "$BT/aapt2" ] || { echo "no Android SDK found under $SDK (set ANDROID_SDK_ROOT)"; exit 1; }
+[ -d /opt/homebrew/opt/openjdk@17 ] && export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
+[ -n "${JAVA_HOME:-}" ] && export PATH="$JAVA_HOME/bin:$PATH"
 
-VERSION_NAME=0.1.0
-VERSION_CODE=$(date +%y%m%d%H)   # e.g. 26112714, always increasing
+VERSION_NAME=${VERSION:-0.0.0-dev}
+# Always increasing, so any newer build installs over an older one: 30,000,000 + minutes since 2026-01-01 (UTC).
+# The offset keeps it above the old date-based codes (yyMMddHH, e.g. 26122011).
+VERSION_CODE=$(( 30000000 + ($(date -u +%s) - 1767225600) / 60 ))
 
 OUT=build
 rm -rf "$OUT"
@@ -43,7 +48,8 @@ if [ ! -f "$KS" ]; then
     -alias ksar -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ksar" >/dev/null 2>&1
 fi
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
-"$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
+export KSAR_KS_PASS="$PASS" # through the environment, not the command line (which any process can read)
+"$BT/apksigner" sign --ks "$KS" --ks-pass env:KSAR_KS_PASS --key-pass env:KSAR_KS_PASS \
   --out "$OUT/ksar.apk" "$OUT/aligned.apk"
 
 ls -la "$OUT/ksar.apk" | awk '{print "built", $9, $5, "bytes, versionCode '"$VERSION_CODE"'"}'
