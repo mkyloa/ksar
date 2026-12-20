@@ -107,7 +107,15 @@ To undo it, give the role back to your previous launcher. `cmd role get-role-hol
 adb -s <tv-ip>:5555 shell cmd role add-role-holder android.app.role.HOME <previous.launcher.package>
 ```
 
-On Google TV the remote's Home button may keep opening Google TV's own home even after this. Disabling that home makes Home go to ksar, but you lose what depends on it, such as the remote's app buttons:
+On Google TV the remote's Home button keeps opening Google TV's own home even after this. ksar can take it over with an opt-in accessibility service, as other launchers do: it's told only when Google TV's own home screen comes to the front (nothing about other apps), then opens ksar instead. It reads nothing on screen, and long-pressing Home works as before. It's the one part of ksar that keeps running in the background. Switch it on in Android's settings › accessibility › ksar · Home button (⚙ › home button goes there), or over adb:
+
+```sh
+adb -s <tv-ip>:5555 shell settings put secure enabled_accessibility_services io.github.mkyloa.ksar/.HomeButton
+adb -s <tv-ip>:5555 shell settings put secure accessibility_enabled 1
+# careful: the first line replaces any other accessibility services you've switched on; the settings screen doesn't
+```
+
+The blunt alternative is disabling Google TV's home, which also loses what depends on it, such as the remote's app buttons:
 
 ```sh
 adb -s <tv-ip>:5555 shell pm disable-user --user 0 com.google.android.apps.tv.launcherx

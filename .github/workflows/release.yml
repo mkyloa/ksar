@@ -68,9 +68,12 @@ jobs:
           profile: tv_1080p
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          # Google TV sends the Home button to its own home unless that's disabled (only on this throwaway emulator)
+          # Google TV sends the Home button to its own home; ksar's Home button service (switched on here, after
+          # the install in smoke.sh) must bring ksar back
           script: |
-            adb -s emulator-5554 shell pm disable-user --user 0 com.google.android.apps.tv.launcherx || true
+            adb -s emulator-5554 install -r build/ksar.apk
+            adb -s emulator-5554 shell settings put secure enabled_accessibility_services io.github.mkyloa.ksar/.HomeButton
+            adb -s emulator-5554 shell settings put secure accessibility_enabled 1
             SMOKE_HOME=1 ./tools/smoke.sh emulator-5554
       - uses: actions/upload-artifact@v4
         if: always()

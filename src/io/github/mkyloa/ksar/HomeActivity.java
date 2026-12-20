@@ -2831,6 +2831,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             settings();
         });
         add.accept("at power-on · " + autoName(prefs.getString("auto", "")), this::autoSheet);
+        add.accept("home button · " + (HomeButton.on(this) ? "opens ksar" : "android decides"), this::homeButtonSheet);
         long left = SleepReceiver.minutesLeft(this);
         add.accept("sleep timer · " + (left < 0 ? "off" : "in " + mins(left)), this::sleepSheet);
         add.accept("# system", null);
@@ -3023,6 +3024,24 @@ public class HomeActivity extends Activity implements Ha.Listener {
             startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (Exception ignored) {
         }
+    }
+
+    /** ⚙ › home button: what the opt-in service does, and the way to Android's switch for it. */
+    private void homeButtonSheet() {
+        boolean on = HomeButton.on(this);
+        List<String> items = new ArrayList<>(Arrays.asList(
+                on ? "on: the remote's home opens ksar; a long press works as before"
+                        : "off: on google tv the remote's home opens google's own home, even with ksar as the home screen",
+                (on ? "switch it off" : "switch it on") + " in android's accessibility settings › ksar · home button…",
+                "it only learns when google tv's own home comes to the front, and reads nothing on screen"));
+        sheet("home button", items, 1, i -> {
+            if (i != 1) return;
+            closeSheet();
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+            }
+        }, null, this::settings);
     }
 
     static String mins(long m) {

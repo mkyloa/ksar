@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shown in Android's accessibility settings, where the Home button service is switched on. -->
+    <string name="home_button">ksar · Home button</string>
+    <string name="home_button_about">Makes the remote\'s Home button open ksar instead of Google TV\'s own home. It only learns when Google TV\'s own home screen comes to the front (from no other app), then opens ksar instead. It reads nothing on the screen, and long-pressing Home works as before.</string>
+</resources>

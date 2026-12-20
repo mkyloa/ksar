@@ -78,6 +78,19 @@
             </intent-filter>
         </activity>
 
+        <!-- Opt-in: the remote's Home button opens ksar (Google TV keeps it for its own home otherwise). Key events
+             only; switched on in Android's accessibility settings. -->
+        <service
+            android:name=".HomeButton"
+            android:exported="true"
+            android:label="@string/home_button"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/home_button" />
+        </service>
+
         <!-- Android's installer reports back here while ksar updates itself. -->
         <receiver android:name=".Updater" android:exported="false" />
 
