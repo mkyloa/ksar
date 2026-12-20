@@ -7,3 +7,4 @@ deploy.local.sh
 PLAN.md
 .DS_Store
 ksar-settings.json
+release.keystore.pass

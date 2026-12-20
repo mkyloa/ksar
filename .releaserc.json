@@ -1,0 +1,17 @@
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": [
+    "@semantic-release/commit-analyzer",
+    "@semantic-release/release-notes-generator",
+    ["@semantic-release/exec", {
+      "verifyConditionsCmd": "test -s \"$KEYSTORE\" && test -n \"$KEYSTORE_PASS\"",
+      "prepareCmd": "VERSION=${nextRelease.version} ./build.sh"
+    }],
+    ["@semantic-release/github", {
+      "assets": [{"path": "build/ksar.apk", "name": "ksar.apk", "label": "ksar.apk"}],
+      "successComment": false,
+      "failComment": false
+    }]
+  ]
+}
