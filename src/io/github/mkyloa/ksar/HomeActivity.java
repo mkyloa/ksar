@@ -1372,7 +1372,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         statusTv = text("", 12, theme.fg);
         statusTv.setSingleLine(true);
         statusTv.setEllipsize(TextUtils.TruncateAt.END);
-        statusTv.setMaxWidth(dp(showMarkers ? 250 : 340)); // stays clear of the clock in the middle
+        statusTv.setMaxWidth(dp(showMarkers ? 250 : 340)); // narrowed below to end where the clock starts
         statusTv.setPadding(dp(showMarkers ? 14 : 0), 0, 0, 0);
         left.addView(statusTv);
         clock = text("", 13, theme.fg);
@@ -1393,6 +1393,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
         bar.addView(left, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
         bar.addView(clock, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         bar.addView(right, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+        // the status line ends a little before the clock, however many row markers sit in front of it
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int room = clock.getLeft() - left.getLeft() - statusTv.getLeft() - dp(24);
+            if (room > 0 && room != statusTv.getMaxWidth()) statusTv.post(() -> statusTv.setMaxWidth(room));
+        });
         return bar;
     }
 
@@ -1632,7 +1637,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             Ha.Ent e = id == null ? null : ha.ents.get(id);
             if (e == null || !e.available()) continue;
             String v;
-            if (id.startsWith("weather.")) v = (Double.isNaN(e.temperature) ? "" : num(e.temperature) + "° ") + e.state.replace('-', ' ');
+            if (id.startsWith("weather.")) v = (Double.isNaN(e.temperature) ? "" : num(e.temperature) + "° ") + weather(e.state);
             else {
                 String u = e.unit.startsWith("°") ? "°" : e.unit.equals("%") ? "%" : e.unit.isEmpty() ? "" : " " + e.unit;
                 v = num(e.state) + u;
@@ -1643,6 +1648,18 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
         statusTv.setText(sb.toString());
         statusTv.setTextColor(theme.fg);
+    }
+
+    /** Home Assistant's weather states in words: "partlycloudy" -> "partly cloudy", "snowy-rainy" -> "snowy rainy". */
+    private static String weather(String state) {
+        switch (state) {
+            case "partlycloudy": return "partly cloudy";
+            case "clear-night": return "clear";
+            case "windy-variant": return "windy";
+            case "lightning-rainy": return "thunderstorm";
+            case "exceptional": return "warning";
+            default: return state.replace('-', ' ');
+        }
     }
 
     /** "23.06" -> "23.1", "40.0" -> "40", text stays text. */
