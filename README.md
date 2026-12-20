@@ -6,6 +6,8 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
 
 ![ksar on a TV](docs/screenshot.png)
 
+![Home Assistant tiles, continue watching and recently added (demo data)](docs/rows.png)
+
 - **Light:** plain Java on framework views only. No AndroidX, Kotlin, Compose or Leanback, and no libraries at all. The APK is ~200 KB, most of it the font.
 - **Measured on a TCL C7K (Android 14, 2.4 GB RAM):**
   - **RAM:** 30–40 MB when idle on the home screen (PSS). About 15 MB of that is ksar's own; the rest is system libraries, and the figure depends on how many other running apps share them.
