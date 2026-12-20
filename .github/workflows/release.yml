@@ -68,7 +68,10 @@ jobs:
           profile: tv_1080p
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: SMOKE_HOME=1 ./tools/smoke.sh emulator-5554
+          # Google TV sends the Home button to its own home unless that's disabled (only on this throwaway emulator)
+          script: |
+            adb -s emulator-5554 shell pm disable-user --user 0 com.google.android.apps.tv.launcherx || true
+            SMOKE_HOME=1 ./tools/smoke.sh emulator-5554
       - uses: actions/upload-artifact@v4
         if: always()
         with:

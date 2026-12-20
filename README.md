@@ -107,6 +107,13 @@ To undo it, give the role back to your previous launcher. `cmd role get-role-hol
 adb -s <tv-ip>:5555 shell cmd role add-role-holder android.app.role.HOME <previous.launcher.package>
 ```
 
+On Google TV the remote's Home button may keep opening Google TV's own home even after this. Disabling that home makes Home go to ksar, but you lose what depends on it, such as the remote's app buttons:
+
+```sh
+adb -s <tv-ip>:5555 shell pm disable-user --user 0 com.google.android.apps.tv.launcherx
+# undo: … pm enable com.google.android.apps.tv.launcherx
+```
+
 On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbehaves after a reboot, run `cmd appops set io.github.mkyloa.ksar AUTO_START allow`.
 
 ## Remote
