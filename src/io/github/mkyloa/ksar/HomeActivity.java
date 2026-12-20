@@ -891,6 +891,26 @@ public class HomeActivity extends Activity implements Ha.Listener {
         t.update();
     }
 
+    private boolean warmable(LightTile t) {
+        Ha.Ent e = ent(t.id);
+        return e != null && e.ct && "light".equals(domain(t.id));
+    }
+
+    /** One of ten stops between the light's warmest and coolest white (turns it on if it was off). */
+    private void warm(LightTile t, int dir) {
+        Ha.Ent e = ent(t.id);
+        if (e == null || ha == null || e.maxK <= e.minK) return;
+        long now = System.currentTimeMillis();
+        int cur = now - t.askedKAt < 2500 ? t.askedK : e.kelvin > 0 ? e.kelvin : (e.minK + e.maxK) / 2;
+        int st = Math.max(50, Math.round((e.maxK - e.minK) / 10f / 50) * 50);
+        int next = Math.max(e.minK, Math.min(e.maxK, cur + dir * st));
+        if (next == cur) return;
+        t.askedK = next;
+        t.askedKAt = now;
+        ha.call("light", "turn_on", json("entity_id", t.id, "color_temp_kelvin", next), t.id);
+        t.update();
+    }
+
     private void allOff() {
         if (ha == null) return;
         Map<String, JSONArray> byDomain = new LinkedHashMap<>();
@@ -2235,6 +2255,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         final String id, room, name;
         private long expectAt, flashUntil, askedAt;
         private double asked; // what was last asked for while adjusting: brightness, target, position or volume
+        private int askedK;   // the colour temperature last asked for, in kelvin
+        private long askedKAt;
         private String flash;
         final LinearLayout v;
         final TextView roomTv, stateTv, nameTv;
@@ -2314,6 +2336,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     pct = (int) asked;
                 }
                 adjVal = on ? pct + "%" : "off";
+                if (e.ct) { // up/down warms and cools it: show where it is
+                    int k = adj && System.currentTimeMillis() - askedKAt < 2500 ? askedK : e.kelvin;
+                    adjVal += " · " + (k > 0 ? k + "k" : on ? "colour" : "—");
+                }
             } else if (d.equals("scene") || d.endsWith("button")) st = "run";
             else if (d.equals("script")) st = (on = e.on()) ? "running" : "run";
             else if (d.equals("vacuum")) {
@@ -3218,7 +3244,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         boolean ud = k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN;
         if (adjusting != null && (lr || ud)) {
             if (down && lr && e.getRepeatCount() % 3 == 0) step(adjusting, k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
-            if (first && ud) endModes();
+            if (ud && warmable(adjusting)) { // a white-spectrum light: up is cooler, down is warmer
+                if (down && e.getRepeatCount() % 3 == 0) warm(adjusting, k == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
+            } else if (first && ud) endModes();
             return true;
         }
         if (sheetOpen && orderGrab >= 0 && (lr || ud)) { // carrying a row in ⚙ › row order
