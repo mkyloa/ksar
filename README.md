@@ -31,7 +31,7 @@ Status: **experimental (v0.1)**. Tested on one TV so far. Android TV 14 (API 34)
 
 ## Install
 
-Build it (see below) or take `ksar.apk` from the releases, then:
+Take `ksar.apk` from the [latest release](https://github.com/mkyloa/ksar/releases/latest) (or build it, see below), then:
 
 ```sh
 adb connect <tv-ip>:5555
@@ -39,6 +39,12 @@ adb -s <tv-ip>:5555 install -r ksar.apk
 ```
 
 It shows up as an app called **ksar**, so you can try it before making it your home screen.
+
+### Updates
+
+ksar looks for a newer release on GitHub once a day while the home screen is up; an `↑ 1.2.0` in the top bar means there is one. ⚙ › update shows what's in it and installs it: ksar checks that the download is ksar, signed with the same key and newer, then hands it to Android, which asks you to confirm. The first time, Android also asks you to let ksar install apps. Config `"updates": false` turns the daily check off.
+
+Releases are signed with the project's release key. A copy you built yourself is signed with your own key, so the first release can't install over it: back up your settings (`tools/settings.sh … save`), uninstall ksar, install the release, then restore.
 
 ### Connect Home Assistant (optional)
 
@@ -175,6 +181,7 @@ The keys, with comments (`config.example.json` is a plain starting point):
   "jellyfin_app": "",                     // what its tiles open: Erg by default, then the official Jellyfin app
   "sleep": ["script.goodnight"],          // the sleep timer: scenes/scripts run, buttons press, covers close, locks lock, speakers pause, the rest turns off
   "network": true,                        // false hides the network mark in the top bar
+  "updates": true,                        // false: no daily look for a new release (⚙ › update can still check)
   "inputs": true,                         // HDMI row
   "now_playing": true,                    // needs the one-time grant above
   "wallpaper": "",                        // e.g. "/local/ksar/wall.jpg" (on Home Assistant) or any URL
@@ -215,11 +222,18 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 |---|---|
 | `HomeActivity.java` | the whole UI: rows, tiles, keys, sheets, now playing, inputs, wallpaper |
 | `Ha.java` | a ~400-line Home Assistant websocket client: auth, `subscribe_entities`, `call_service`, ping |
-| `Jellyfin.java` | continue watching and next up, read-only, plus Quick Connect sign-in |
+| `Jellyfin.java` | continue watching, next up and recently added, read-only, plus Quick Connect sign-in |
+| `Updater.java` | updates: the latest GitHub release, checked (same package, key, newer) and handed to Android's installer |
 | `SleepReceiver.java`, `SleepAdmin.java` | the sleep timer's two alarms, and the one-policy device admin that lets it put the TV to sleep |
 | `Apps.java` | the app list, banners and icons cached as raw pixels and drawn as hardware bitmaps, icon packs |
 | `Theme.java` | the Omarchy palettes |
 | `MediaListener.java` | the empty notification listener behind "now playing" |
+
+## Releases
+
+Every push to `main` runs `.github/workflows/release.yml`: [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last release and, if any count, builds, signs and publishes a release with `ksar.apk`. Write commit messages as [conventional commits](https://www.conventionalcommits.org): `feat: …` makes a minor release, `fix: …` a patch, a `BREAKING CHANGE:` footer a major one, and `docs:`, `ci:`, `chore:` and the like make none.
+
+The workflow needs two repository secrets: `KEYSTORE_BASE64` (the release keystore, base64-encoded, key alias `ksar`) and `KEYSTORE_PASS` (its password). Keep a copy of both: without that exact key, releases can't update installed copies.
 
 ## Licence
 

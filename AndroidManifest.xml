@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- To ask Android to uninstall an app (⚙ › all apps); Android still shows its own confirmation. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- To install its own updates (⚙ › update); Android still asks, and the first time asks to allow it. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- "recent" row: which apps were used lately. Off until granted over adb (see README); without it the row lists
          the apps opened from ksar itself. -->
@@ -70,6 +72,9 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Android's installer reports back here while ksar updates itself. -->
+        <receiver android:name=".Updater" android:exported="false" />
 
         <!-- The sleep timer's two alarms; nothing else can send to it. -->
         <receiver android:name=".SleepReceiver" android:exported="false" />

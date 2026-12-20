@@ -108,7 +108,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private FrameLayout root, overlay;
     private LinearLayout content;
     private ScrollView scroll;
-    private TextView clock, haInfo, statusTv, nowTitle, nowSub, nowTime, netTv;
+    private TextView clock, haInfo, statusTv, nowTitle, nowSub, nowTime, netTv, updTv;
+    private Updater.Release update;                 // a newer release on GitHub, or null
     private ImageView nowArt;
     private View nowBar, nowRest, nowTrack;
     private String nowArtKey;                       // which picture the art view holds, so it isn't redrawn every second
@@ -300,6 +301,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         ui.post(tick);
         fetchConfig();
         fetchWatching();
+        checkUpdate(false);
         startHa();
         loadWallpaper();
         if (autoAt != 0) ui.postDelayed(this::runAuto, 300);
@@ -1314,6 +1316,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
         updateClock();
         updateNet();
+        updateBadge();
         updateHaInfo();
         updateStatus();
         updateNow();
@@ -1373,6 +1376,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         statusTv.setPadding(dp(showMarkers ? 14 : 0), 0, 0, 0);
         left.addView(statusTv);
         clock = text("", 13, theme.fg);
+        updTv = text("", 12, theme.accent); // "↑ 1.2.0": an update is waiting in ⚙
+        updTv.setPadding(0, 0, dp(14), 0);
+        right.addView(updTv);
         netTv = text("", 12, theme.dimFg);
         netTv.setPadding(0, 0, dp(14), 0);
         right.addView(netTv);
@@ -2720,6 +2726,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         long left = SleepReceiver.minutesLeft(this);
         add.accept("sleep timer · " + (left < 0 ? "off" : "in " + mins(left)), this::sleepSheet);
         add.accept("# system", null);
+        add.accept("update · " + (update != null ? update.version + " available" : "v" + Updater.installedVersion(this)), this::updateSheet);
         add.accept("reload config", () -> {
             closeSheet();
             File[] art = new File(getCacheDir(), "art").listFiles((d, n) -> n.contains("-u")); // downloaded banners
@@ -3669,6 +3676,118 @@ public class HomeActivity extends Activity implements Ha.Listener {
             v = p instanceof View ? (View) p : null;
         }
         return false;
+    }
+
+    // ---- updates from GitHub releases ------------------------------------------------------------------------
+
+    private String updateRepo() {
+        return config.optString("update_repo", Updater.REPO);
+    }
+
+    /** Once a day at most (or now, from ⚙ › update), and never with config "updates": false. */
+    private void checkUpdate(boolean now) {
+        long last = prefs.getLong("upd_at", 0);
+        if (!now && (!config.optBoolean("updates", true) || System.currentTimeMillis() - last < 86_400_000L)) {
+            if (update == null && prefs.contains("upd_ver")) { // what the last check found
+                Updater.Release r = new Updater.Release(prefs.getString("upd_ver", ""), prefs.getString("upd_url", ""),
+                        prefs.getLong("upd_size", 0), prefs.getString("upd_notes", ""));
+                if (Updater.newer(r.version, Updater.installedVersion(this))) update = r;
+                updateBadge();
+            }
+            return;
+        }
+        String repo = updateRepo();
+        io.execute(() -> {
+            Updater.Release r;
+            try {
+                r = Updater.latest(repo);
+            } catch (Exception e) {
+                r = null;
+            }
+            Updater.Release got = r;
+            ui.post(() -> {
+                prefs.edit().putLong("upd_at", System.currentTimeMillis()).apply();
+                if (got == null) return;
+                prefs.edit().putString("upd_ver", got.version).putString("upd_url", got.url).putLong("upd_size", got.size)
+                        .putString("upd_notes", got.notes).apply();
+                update = Updater.newer(got.version, Updater.installedVersion(this)) ? got : null;
+                updateBadge();
+            });
+        });
+    }
+
+    private void updateBadge() {
+        if (updTv == null) return;
+        updTv.setVisibility(update == null ? View.GONE : View.VISIBLE);
+        if (update != null) updTv.setText("↑ " + update.version);
+    }
+
+    /** ⚙ › update: install the newer release, read what's in it, or look again now. */
+    private void updateSheet() {
+        String have = Updater.installedVersion(this);
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        if (update != null) {
+            Updater.Release r = update;
+            items.add("install " + r.version + " · " + Math.max(1, r.size / 1024) + " kb");
+            acts.add(() -> installUpdate(r));
+            for (String line : r.notes.split("\n")) { // the release notes' bullets, without their commit links
+                if (!line.trim().matches("^[*-] .*") || items.size() >= 8) continue;
+                String l = line.trim().substring(2).replaceAll("\\s*\\(\\[[^]]*]\\([^)]*\\)\\)", "")
+                        .replaceAll("\\[([^]]*)]\\([^)]*\\)", "$1").replace("**", "").trim();
+                if (l.isEmpty()) continue;
+                items.add("  " + l.toLowerCase(Locale.ROOT));
+                acts.add(() -> installUpdate(r));
+            }
+        }
+        items.add("check now");
+        acts.add(() -> {
+            sheet("update", Arrays.asList("asking github…"), 0, i -> {
+            }, null, this::settings);
+            int seq = sheetSeq;
+            checkUpdate(true);
+            ui.postDelayed(() -> {
+                if (sheetOpen && seq == sheetSeq) updateSheet();
+            }, 2500);
+        });
+        sheet("update · installed " + have, items, 0, i -> acts.get(i).run(), null, this::settings);
+    }
+
+    private void installUpdate(Updater.Release r) {
+        sheet("update · " + r.version, Arrays.asList("downloading…"), 0, i -> {
+        }, null, this::updateSheet);
+        int seq = sheetSeq;
+        File apk = new File(getCacheDir(), "update.apk");
+        io.execute(() -> {
+            String err = null;
+            try {
+                Updater.download(r, apk, pct -> ui.post(() -> {
+                    if (sheetOpen && seq == sheetSeq && overlay.getChildCount() > 0) {
+                        TextView t = findText(overlay, "downloading");
+                        if (t != null) t.setText("downloading… " + pct + "%");
+                    }
+                }));
+                Updater.check(this, apk);
+                Updater.install(this, apk);
+            } catch (Exception e) {
+                err = e.getMessage() == null ? "it didn't work" : e.getMessage();
+            }
+            String why = err;
+            ui.post(() -> {
+                if (!sheetOpen || seq != sheetSeq) return;
+                sheet("update · " + r.version, Arrays.asList(why == null ? "android asks to confirm: ksar restarts after" : why), 0,
+                        i -> settings(), null, this::settings);
+            });
+        });
+    }
+
+    private static TextView findText(View v, String start) {
+        if (v instanceof TextView && ((TextView) v).getText().toString().startsWith(start)) return (TextView) v;
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+            TextView t = findText(((ViewGroup) v).getChildAt(i), start);
+            if (t != null) return t;
+        }
+        return null;
     }
 
     // ---- network (top bar) --------------------------------------------------------------------------------------
