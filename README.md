@@ -237,7 +237,7 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 
 ## Checks
 
-`./tools/test.sh` runs the plain-JVM checks of the pure logic (no device). `./tools/smoke.sh [adb serial]` installs `build/ksar.apk` on a device or emulator, presses through ⚙, the rows, the number keys and an app's menu, and fails if ksar crashes; it leaves `build/smoke.png`. CI runs both on every push and pull request, the smoke test on an Android TV 14 emulator.
+`./tools/test.sh` runs the plain-JVM checks of the pure logic (no device). `./tools/smoke.sh [adb serial]` installs `build/ksar.apk` on a device or emulator, presses through ⚙, the rows, the number keys and an app's menu, and fails if ksar crashes; it leaves `build/smoke.png`. CI runs both on every push and pull request, the smoke test on a Google TV 14 emulator (Android TV 14, as on a TCL C7K).
 
 ## Releases
 
