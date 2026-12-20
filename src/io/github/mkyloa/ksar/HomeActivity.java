@@ -388,11 +388,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     // ---- settings backup --------------------------------------------------------------------------------------
 
-    /**
-     * Favourites, rows, hidden apps and the look, as one JSON file next to where setup.json is pushed: it follows
-     * every change, so `adb pull` always gets the current state. Never the Home Assistant token.
-     */
-    private void exportSettings() {
+    /** Backed-up settings that are lists (stored as JSON text in prefs, written as real JSON lists). */
+    private static final Set<String> LIST_KEYS = new HashSet<>(Arrays.asList(
+            "favs", "cats", "hidden", "rows_off", "lights_order", "lights_own", "rows_order"));
+
+    /** Favourites, rows, hidden apps and the look as JSON. Never the Home Assistant or Jellyfin token. */
+    private JSONObject settingsJson() {
         JSONObject o = new JSONObject();
         try {
             o.put("ksar_settings", 1);
@@ -400,12 +401,22 @@ public class HomeActivity extends Activity implements Ha.Listener {
             for (String k : BACKUP_KEYS) {
                 Object v = all.get(k);
                 if (v == null) continue;
-                if (k.equals("favs") || k.equals("cats") || k.equals("hidden") || k.equals("rows_off")) v = new JSONArray((String) v);
+                if (LIST_KEYS.contains(k)) v = new JSONArray((String) v);
                 o.put(k, v);
             }
         } catch (Exception e) {
-            return;
+            return null;
         }
+        return o;
+    }
+
+    /**
+     * The settings as one file next to where setup.json is pushed: it follows every change, so `adb pull` always
+     * gets the current state.
+     */
+    private void exportSettings() {
+        JSONObject o = settingsJson();
+        if (o == null) return;
         String s = o.toString();
         if (s.equals(lastExport)) return;
         lastExport = s;
@@ -425,37 +436,99 @@ public class HomeActivity extends Activity implements Ha.Listener {
         File f = dir == null ? null : new File(dir, "restore.json");
         if (f == null || !f.exists()) return false;
         try {
-            JSONObject o = new JSONObject(read(new FileInputStream(f)));
-            if (o.optInt("ksar_settings") != 1) return false;
-            SharedPreferences.Editor e = prefs.edit();
-            for (String k : BACKUP_KEYS) { // each key only in the type the app reads it as; anything else is dropped
-                e.remove(k);
-                Object v = o.opt(k);
-                boolean list = k.equals("favs") || k.equals("cats") || k.equals("hidden") || k.equals("rows_off") || k.equals("lights_order") || k.equals("lights_own") || k.equals("rows_order");
-                if (k.equals("phone")) {
-                    if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
-                } else if (list) {
-                    if (v instanceof JSONArray) e.putString(k, v.toString());
-                    else if (k.equals("favs")) e.putString(k, "[]"); // keeps the config from seeding favourites again
-                } else if (v instanceof String) e.putString(k, (String) v);
-            }
-            e.commit();
-            loadList("favs", favs);
-            loadCats();
-            List<String> h = new ArrayList<>();
-            loadList("hidden", h);
-            hidden.clear();
-            hidden.addAll(h);
-            theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
-            applyLook();
-            appsPrint = null; // "phone apps" may have changed
-            return true;
+            return applyRestore(new JSONObject(read(new FileInputStream(f))));
         } catch (Exception ignored) {
             return false;
         } finally {
             //noinspection ResultOfMethodCallIgnored
             f.delete();
         }
+    }
+
+    /** Replaces the backed-up settings with the ones in {@code o}; false if it isn't a ksar backup. */
+    private boolean applyRestore(JSONObject o) {
+        if (o.optInt("ksar_settings") != 1) return false;
+        SharedPreferences.Editor e = prefs.edit();
+        for (String k : BACKUP_KEYS) { // each key only in the type the app reads it as; anything else is dropped
+            e.remove(k);
+            Object v = o.opt(k);
+            if (k.equals("phone")) {
+                if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
+            } else if (LIST_KEYS.contains(k)) {
+                if (v instanceof JSONArray) e.putString(k, v.toString());
+                else if (v instanceof String && ((String) v).startsWith("[")) e.putString(k, (String) v); // older backups
+                else if (k.equals("favs")) e.putString(k, "[]"); // keeps the config from seeding favourites again
+            } else if (v instanceof String) e.putString(k, (String) v);
+        }
+        e.commit();
+        loadList("favs", favs);
+        loadCats();
+        List<String> h = new ArrayList<>();
+        loadList("hidden", h);
+        hidden.clear();
+        hidden.addAll(h);
+        theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
+        applyLook();
+        appsPrint = null; // "phone apps" may have changed
+        return true;
+    }
+
+    /** ⚙ › backup: a copy in the TV's Downloads folder (it outlives uninstalling ksar), or restore one. */
+    private void backupSheet() {
+        String name = "ksar-settings-" + new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()) + ".json";
+        sheet("backup", Arrays.asList("save to downloads · " + name, "restore from a file…"), 0, i -> {
+            if (i == 1) {
+                closeSheet();
+                try {
+                    startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*")
+                            .addCategory(Intent.CATEGORY_OPENABLE), null), 9);
+                } catch (Exception ignored) {
+                }
+                return;
+            }
+            JSONObject o = settingsJson();
+            String msg;
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/json");
+                v.put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS);
+                Uri u = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (o == null || u == null) throw new Exception("couldn't save");
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(u)) {
+                    out.write(o.toString(2).getBytes(StandardCharsets.UTF_8));
+                }
+                msg = "saved to download/" + name;
+            } catch (Exception ex) {
+                msg = "couldn't save: " + ex.getMessage();
+            }
+            sheet("backup", Arrays.asList(msg), 0, x -> settings(), null, this::settings);
+        }, null, this::settings);
+    }
+
+    /** A backup picked in the file picker (⚙ › backup › restore). */
+    private void restorePicked(Uri uri) {
+        io.execute(() -> {
+            JSONObject o = null;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                for (int n; in != null && (n = in.read(buf)) > 0 && b.size() < 1 << 20; ) b.write(buf, 0, n);
+                o = new JSONObject(b.toString(StandardCharsets.UTF_8.name()));
+            } catch (Exception ignored) {
+            }
+            JSONObject got = o;
+            ui.post(() -> {
+                boolean ok = got != null && applyRestore(got);
+                if (ok) {
+                    refreshApps();
+                    render(null);
+                    stopHa(); // its lights may differ
+                    startHa();
+                }
+                sheet("backup", Arrays.asList(ok ? "restored" : "that file isn't a ksar backup"), 0, x -> closeSheet(), null, this::closeSheet);
+            });
+        });
     }
 
     // ---- at power-on ------------------------------------------------------------------------------------------
@@ -2744,6 +2817,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         add.accept("sleep timer · " + (left < 0 ? "off" : "in " + mins(left)), this::sleepSheet);
         add.accept("# system", null);
         add.accept("update · " + (update != null ? update.version + " available" : "v" + Updater.installedVersion(this)), this::updateSheet);
+        add.accept("backup · save or restore", this::backupSheet);
         add.accept("reload config", () -> {
             closeSheet();
             File[] art = new File(getCacheDir(), "art").listFiles((d, n) -> n.contains("-u")); // downloaded banners
@@ -3121,6 +3195,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
         iconFor = null;
         Uri uri = data == null ? null : data.getData();
         if (result != RESULT_OK || uri == null) return;
+        if (request == 9) {
+            restorePicked(uri);
+            return;
+        }
         if (request == 8) { // the wallpaper: our own copy of the file, as it is
             File f = new File(getFilesDir(), "wall-" + Long.toHexString(System.currentTimeMillis()));
             io.execute(() -> {
