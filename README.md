@@ -259,6 +259,8 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 
 `./tools/test.sh` runs the plain-JVM checks of the pure logic (no device). `./tools/smoke.sh [adb serial]` installs `build/ksar.apk` on a device or emulator, presses through ⚙, the rows, the number keys and an app's menu, and fails if ksar crashes; it leaves `build/smoke.png`. CI runs both on every push and pull request, the smoke test on a Google TV 14 emulator (Android TV 14, as on a TCL C7K).
 
+`tools/mock_ha.py` is a fake Home Assistant and Jellyfin, with made-up lights, a thermostat, blinds, a lock, a door sensor and films, for trying everything in an emulator without touching real devices. Its first lines say how to point ksar at it.
+
 ## Releases
 
 Every push to `main` runs `.github/workflows/release.yml`: [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last release and, if any count, builds, signs and publishes a release with `ksar.apk`. Write commit messages as [conventional commits](https://www.conventionalcommits.org): `feat: …` makes a minor release, `fix: …` a patch, a `BREAKING CHANGE:` footer a major one, and `docs:`, `ci:`, `chore:` and the like make none.
