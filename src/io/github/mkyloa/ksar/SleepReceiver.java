@@ -37,10 +37,11 @@ public class SleepReceiver extends BroadcastReceiver {
             p.edit().remove("sleep_at").apply();
             return;
         }
-        long now = SystemClock.elapsedRealtime();
-        // inexact but within half a minute: exact alarms need a permission a launcher shouldn't ask for
-        am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + ms, 30_000, sleep);
-        if (ms > 120_000) am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + ms - 60_000, 15_000, warn);
+        // Inexact (exact alarms need a permission a launcher shouldn't ask for), and Android may batch two inexact
+        // alarms together: so the note comes first and only then is the sleep itself set, a minute later.
+        boolean note = ms > 90_000;
+        am.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + (note ? ms - 60_000 : ms), 30_000,
+                note ? warn : sleep);
         p.edit().putLong("sleep_at", System.currentTimeMillis() + ms).putInt("sleep_boot", boot(c)).apply();
     }
 
@@ -74,6 +75,8 @@ public class SleepReceiver extends BroadcastReceiver {
     public void onReceive(Context c, Intent i) {
         if (WARN.equals(i.getAction())) {
             Toast.makeText(c.getApplicationContext(), "ksar · sleeping in a minute · ⚙ › sleep timer to stop it", Toast.LENGTH_LONG).show();
+            c.getSystemService(AlarmManager.class).setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 60_000, 15_000, pi(c, SLEEP));
             return;
         }
         if (!SLEEP.equals(i.getAction())) return;

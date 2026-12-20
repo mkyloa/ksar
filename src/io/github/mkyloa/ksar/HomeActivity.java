@@ -1010,7 +1010,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (!usageAllowed) loadList("launched", order);
         Set<String> homes = new HashSet<>();
         for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)) homes.add(ri.activityInfo.packageName);
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0))
+            if (ri.priority >= 0) homes.add(ri.activityInfo.packageName); // not TV Settings' fallback home (-1000)
         List<String> out = new ArrayList<>();
         for (String p : order) {
             if (out.size() >= cols) break;
@@ -2734,9 +2735,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         boolean tv = SleepReceiver.canSleep(this), haDo = config.optJSONArray("sleep") != null;
         List<String> items = new ArrayList<>();
         for (int m : minutes) items.add(m == 0 ? "off" : "in " + mins(m));
-        items.add(tv ? "then · the tv sleeps" + (haDo ? " after the config's \"sleep\" list" : "")
-                : haDo ? "then · the config's \"sleep\" list (tv sleep needs the adb grant)"
-                : "nothing to do yet: grant tv sleep over adb or add \"sleep\" to the config");
+        items.add(tv ? "then · " + (haDo ? "\"sleep\" list, tv sleeps" : "the tv sleeps")
+                : haDo ? "then · \"sleep\" list (tv: adb grant)"
+                : "then · nothing yet (see README)");
         long left = SleepReceiver.minutesLeft(this);
         int at = 0;
         if (left >= 0) for (int i = 1; i < minutes.length; i++) if (Math.abs(minutes[i] - left) < Math.abs(minutes[at] - left)) at = i;
