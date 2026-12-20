@@ -1833,7 +1833,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         cap.setOrientation(LinearLayout.VERTICAL);
         cap.setPadding(dp(7), dp(pics ? 12 : 6), dp(7), dp(it.pct > 0 ? 7 : 5));
         if (pics) cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0, Theme.alpha(theme.darkerBg, 0.9f)}));
+                new int[]{Theme.alpha(theme.darkerBg, 0.55f), Theme.alpha(theme.darkerBg, 0.92f)})); // stills often have a logo here
         TextView t = text(it.title, 11, theme.brightFg);
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
@@ -1943,6 +1943,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
         sheet("jellyfin · " + jellyfinState(), items, 0, i -> {
             if (i == 0) quickConnect();
             else {
+                Jellyfin jf = jellyfin(true);
+                if (jf != null) io.execute(() -> { // best effort: the server may be off
+                    try {
+                        jf.logout();
+                    } catch (Jellyfin.Failed ignored) {
+                    }
+                });
                 prefs.edit().remove("jf_token").remove("jf_uid").remove("jf_name").apply();
                 watchPrint = "";
                 fetchWatching();

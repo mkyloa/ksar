@@ -130,6 +130,11 @@ final class Jellyfin {
         return get("/Users/Me").optString("Id", "");
     }
 
+    /** Ends this sign-in on the server too, so the token stops working (Jellyfin › devices loses the entry). */
+    void logout() throws Failed {
+        send("POST", "/Sessions/Logout", null);
+    }
+
     // ---- Quick Connect: the TV shows a code, you approve it in Jellyfin (web, or Erg's settings) -------------------
 
     /** @return {secret, code} */

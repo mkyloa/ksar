@@ -69,6 +69,12 @@
       "name": "out"
     }
   ],
+  "jellyfin": "http://jellyfin.local:8096",
+  "jellyfin_app": "",
+  "sleep": [
+    "script.goodnight"
+  ],
+  "network": true,
   "inputs": true,
   "now_playing": true,
   "wallpaper": "",

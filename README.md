@@ -13,10 +13,12 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Compared with:** the stock Google TV launcher was ~54 MB and Projectivy 41–53 MB plus swap, on the same TV or emulator.
 - **Rows:**
   - **Now playing:** shown while something plays.
-  - **Home Assistant tiles:** lights, switches, scenes, scripts and a vacuum, updated live over the websocket API.
-  - **Favourites**, then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
+  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds and speakers, updated live over the websocket API.
+  - **Continue watching:** half-watched films and episodes from Jellyfin, then the next episodes, with how much is left. OK opens the item in Erg.
+  - **Favourites**, then **recent** (the apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
   - **HDMI inputs**, using the names you gave them on the TV.
-- **Top bar:** Waybar-style row markers, a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), and how many lights are on.
+- **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red).
+- **Sleep timer:** ⚙ › sleep timer puts the TV to sleep in 15 min to 2 h, after running your own list in Home Assistant (lights off, a night scene…). A countdown sits by the clock, and a note shows a minute before.
 - **Themes:** all of [Omarchy](https://github.com/basecamp/omarchy)'s colour themes, with a live preview, and JetBrains Mono for the text.
 - **Tiles your way:** three app sizes (5, 6 or 7 per row), and three tile styles: TV banners, icons with names, or names only. Installed icon packs (the ADW / Nova format, including Projectivy's banner packs) show up as extra styles.
 - **Phone apps too:** sideloaded apps that have no TV launcher entry can be shown with ⚙ › phone apps.
@@ -55,6 +57,32 @@ adb -s <tv-ip>:5555 shell cmd notification allow_listener io.github.mkyloa.ksar/
 # undo: … cmd notification disallow_listener io.github.mkyloa.ksar/.MediaListener
 ```
 
+### Continue watching (optional)
+
+1. Add your Jellyfin server to the config: `"jellyfin": "http://<server>:8096"`.
+2. On the TV, ⚙ › jellyfin › sign in with quick connect. It shows a code: approve it in Jellyfin (web, or Erg's settings) under your profile › Quick Connect. ksar only reads what you're watching. "sign out" ends the sign-in on the server too.
+
+OK on a tile opens the item's page in Erg, where Resume is the first button. Without Erg it uses the official Jellyfin app, or whatever `jellyfin_app` names. If Quick Connect is turned off on your server, push `{"jellyfin_token": "…", "jellyfin_user_id": "…"}` as `setup.json` instead, the same way `push-token.sh` does.
+
+### Recent apps (optional, one-time grant)
+
+Without a grant the recent row lists the apps you opened from ksar. To include apps opened any other way (the remote's app buttons, casting…), let ksar read Android's usage stats:
+
+```sh
+adb -s <tv-ip>:5555 shell appops set io.github.mkyloa.ksar GET_USAGE_STATS allow
+```
+
+### Sleep timer (optional, one-time grant)
+
+Android only lets an app put the TV to sleep as a "device admin". ksar's asks for one power only, "lock the screen": it can't wipe, read or change anything.
+
+```sh
+adb -s <tv-ip>:5555 shell dpm set-active-admin io.github.mkyloa.ksar/.SleepAdmin
+# undo (needed before uninstalling ksar): … dpm remove-active-admin io.github.mkyloa.ksar/.SleepAdmin
+```
+
+Without it the timer still runs the config's `sleep` list, for example a script that turns the TV off through Home Assistant. The alarms are inexact (exact ones need yet another permission), so the TV may sleep a minute or two after the time.
+
 ### Make it the home screen
 
 ```sh
@@ -74,7 +102,11 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | Where | OK | Long-press OK (or Menu key) |
 |---|---|---|
 | now playing | back to the playing app | play / pause |
-| light / switch | toggle | lights: brightness mode (`◀ 60% ▶`), then left/right moves it in 5% steps, with an extra stop at 1% before off. OK, Back, Up or Down ends it. Hold OK once more to **move** the tile with left/right. |
+| light / switch | toggle | lights: brightness mode (`◀ 60% ▶`), then left/right moves it in 5% steps, with an extra stop at 1% before off. On white-spectrum lights Up makes it cooler and Down warmer (`◀ 60% · 3000k ▶`); on others Up or Down ends it, like OK and Back. Hold OK once more to **move** the tile with left/right. |
+| thermostat | off / back on | left/right sets the target in the device's steps (`◀ 21.5° ▶`). The tile reads `20.3° → 21.5°`: the room now, then the target. |
+| blind / cover | open / close | left/right sets the position in 10% steps |
+| speaker (media player) | play / pause, or wake it | left/right sets the volume in 2% steps |
+| continue watching | the item's page in Erg | open, refresh the list, hide the row |
 | scene / script / button | run (stops a running script) | move the tile with left/right |
 | vacuum | start, or send it back to the dock while it's cleaning | move the tile with left/right |
 | input | switch the TV to it | |
@@ -82,7 +114,7 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | app | open | menu: add to favourites, put in row, hide, app info |
 | ⚙ (top right) | settings in three sections: look (theme, wallpaper, app size, tiles, tile background, tile borders), home screen (favourites, alignment, rows, hidden apps, phone apps, at power-on) and system. Each line shows its current value; Back in a sub-menu returns to settings. | |
 
-Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite.
+Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite. The number keys jump to rows: 1–9 match the markers in the top bar, 0 goes to ⚙.
 
 **Your own rows:** "put in row" offers the rows you already have, then names for a new one: streaming, music, games, tools, kids, tv, plus any names listed under `categories` in the config. A row appears with its first app and disappears when its last app leaves. An app lives in one place: favourites, one row, or the apps grid.
 
@@ -98,7 +130,7 @@ Back never leaves the home screen. Pressing Home while you're on it jumps back t
 
 **Row order:** ⚙ › row order lists the sections of the home screen. OK picks one up, Up/Down carries it, OK puts it down.
 
-**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons and vacuums Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
+**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers and media players Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
 
 **Wallpaper:** ⚙ › wallpaper picks an image file on the TV, switches back to the config's wallpaper or to none, and sets how much it is dimmed.
 
@@ -130,12 +162,16 @@ The keys, with comments (`config.example.json` is a plain starting point):
   "apps": {                               // per app: your own name and/or banner (a Home Assistant path or a URL)
     "org.jellyfin.androidtv": { "name": "films", "banner": "/local/ksar/films.png" } },
   "favorites": ["org.jellyfin.androidtv"], // only seeds the first run; reorder on the TV afterwards
-  "rooms": [                              // Home Assistant tiles: light, switch, fan, input_boolean,
-    { "name": "living room", "lights": [  // scene, script, button and vacuum entities
+  "rooms": [                              // Home Assistant tiles: light, switch, fan, input_boolean, scene, script,
+    { "name": "living room", "lights": [  // button, vacuum, climate, cover and media_player entities
       { "id": "light.living_room_ceiling", "name": "ceiling" } ] } ],
   "status": [                             // top bar: a sensor (value + unit) or weather (temperature + state)
     { "id": "sensor.living_room_temperature", "name": "inside" },
     { "id": "weather.forecast_home", "name": "out" } ],
+  "jellyfin": "http://jellyfin.local:8096", // continue watching; sign in on the TV with ⚙ › jellyfin
+  "jellyfin_app": "",                     // what its tiles open: Erg by default, then the official Jellyfin app
+  "sleep": ["script.goodnight"],          // the sleep timer runs these: scenes/scripts run, buttons press, the rest turns off
+  "network": true,                        // false hides the network mark in the top bar
   "inputs": true,                         // HDMI row
   "now_playing": true,                    // needs the one-time grant above
   "wallpaper": "",                        // e.g. "/local/ksar/wall.jpg" (on Home Assistant) or any URL
@@ -176,6 +212,8 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 |---|---|
 | `HomeActivity.java` | the whole UI: rows, tiles, keys, sheets, now playing, inputs, wallpaper |
 | `Ha.java` | a ~400-line Home Assistant websocket client: auth, `subscribe_entities`, `call_service`, ping |
+| `Jellyfin.java` | continue watching and next up, read-only, plus Quick Connect sign-in |
+| `SleepReceiver.java`, `SleepAdmin.java` | the sleep timer's two alarms, and the one-policy device admin that lets it put the TV to sleep |
 | `Apps.java` | the app list, banners and icons cached as raw pixels and drawn as hardware bitmaps, icon packs |
 | `Theme.java` | the Omarchy palettes |
 | `MediaListener.java` | the empty notification listener behind "now playing" |
