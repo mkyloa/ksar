@@ -1742,7 +1742,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     }
 
     /** Home Assistant's weather states in words: "partlycloudy" -> "partly cloudy", "snowy-rainy" -> "snowy rainy". */
-    private static String weather(String state) {
+    static String weather(String state) {
         switch (state) {
             case "partlycloudy": return "partly cloudy";
             case "clear-night": return "clear";
@@ -1754,7 +1754,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     }
 
     /** "23.06" -> "23.1", "40.0" -> "40", text stays text. */
-    private static String num(Object x) {
+    static String num(Object x) {
         try {
             double d = x instanceof Double ? (Double) x : Double.parseDouble(String.valueOf(x));
             double r = Math.round(d * 10) / 10.0;
@@ -3025,7 +3025,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
     }
 
-    private static String mins(long m) {
+    static String mins(long m) {
         return m >= 60 ? m / 60 + " h" + (m % 60 == 0 ? "" : " " + m % 60 + " min") : m + " min";
     }
 
@@ -3887,7 +3887,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     }
 
     /** A release's notes as plain lines: its bullets, without the commit links. */
-    private static List<String> noteLines(String notes, int max) {
+    static List<String> noteLines(String notes, int max) {
         List<String> out = new ArrayList<>();
         for (String line : notes.split("\n")) {
             if (!line.trim().matches("^[*-] .*") || out.size() >= max) continue;
