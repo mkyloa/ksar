@@ -68,7 +68,7 @@ jobs:
           profile: tv_1080p
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: ./tools/smoke.sh emulator-5554
+          script: SMOKE_HOME=1 ./tools/smoke.sh emulator-5554
       - uses: actions/upload-artifact@v4
         if: always()
         with:

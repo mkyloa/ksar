@@ -3,6 +3,7 @@
 # and an app's menu, then fail if ksar crashed or stopped. Leaves build/smoke.png. Without Home Assistant or
 # Jellyfin it checks the empty states.
 #   ./tools/smoke.sh [adb serial]
+# SMOKE_HOME=1 also makes ksar the home screen first (CI does; on your own TV that's your call), so Home is tested too.
 set -eu
 cd "$(dirname "$0")/.."
 A="adb${1:+ -s $1}"
@@ -11,6 +12,7 @@ key() { $A shell input keyevent "$@"; sleep 0.6; }
 alive() { [ -n "$($A shell pidof $PKG | tr -d '\r')" ]; }
 
 $A install -r build/ksar.apk >/dev/null
+[ "${SMOKE_HOME:-}" = 1 ] && $A shell cmd role add-role-holder android.app.role.HOME $PKG
 $A logcat -c
 $A shell am start -W -n $PKG/.HomeActivity >/dev/null
 sleep 6
@@ -26,10 +28,14 @@ key BACK
 key KEYCODE_0; key DPAD_CENTER; key DPAD_CENTER; key BACK; key BACK
 # an app's long-press menu
 key KEYCODE_9; key KEYCODE_1; key DPAD_DOWN; key --longpress DPAD_CENTER; key BACK
+$A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PKG \
+  || { echo "ksar isn't in front after the key presses:"; $A shell dumpsys activity activities | grep -m1 topResumedActivity; exit 1; }
+$A exec-out screencap -p > build/smoke.png || true
 key HOME
 sleep 2
-
-$A exec-out screencap -p > build/smoke.png || true
+if [ "${SMOKE_HOME:-}" = 1 ]; then # Home must bring ksar back
+  $A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PKG || { echo "Home didn't bring ksar back"; exit 1; }
+fi
 if $A logcat -d -b crash | grep -q "$PKG"; then
   echo "ksar crashed:"; $A logcat -d -b crash | grep -A20 "FATAL EXCEPTION" | head -40; exit 1
 fi
