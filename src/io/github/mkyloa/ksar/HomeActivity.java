@@ -481,14 +481,25 @@ public class HomeActivity extends Activity implements Ha.Listener {
         sheet("backup", Arrays.asList("save to downloads · " + name, "restore from a file…"), 0, i -> {
             if (i == 1) {
                 Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                if (getPackageManager().queryIntentActivities(pick, 0).isEmpty()) { // many TVs ship without a picker
+                // Android TV answers this with a stand-in that only says "you don't have an app", and the photo picker
+                // passes anything that isn't a photo on to that stand-in: leave both out
+                List<ComponentName> real = new ArrayList<>(), stubs = new ArrayList<>();
+                for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(pick, PackageManager.MATCH_DEFAULT_ONLY)) {
+                    ComponentName cn = new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+                    boolean stub = ri.activityInfo.packageName.contains("frameworkpackagestubs")
+                            || ri.activityInfo.name.toLowerCase(Locale.ROOT).contains("photopicker");
+                    (stub ? stubs : real).add(cn);
+                }
+                if (real.isEmpty()) {
                     sheet("backup", Arrays.asList("this tv has no file picker: install a file manager (material files, "
                             + "cx file explorer…) and try again, or restore with tools/settings.sh"), 0, x -> backupSheet(), null, this::backupSheet);
                     return;
                 }
                 closeSheet();
                 try {
-                    startActivityForResult(Intent.createChooser(pick, null), 9);
+                    if (real.size() == 1) startActivityForResult(pick.setComponent(real.get(0)), 9);
+                    else startActivityForResult(Intent.createChooser(pick, null)
+                            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, stubs.toArray(new ComponentName[0])), 9);
                 } catch (Exception ignored) {
                 }
                 return;
