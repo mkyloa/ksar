@@ -41,6 +41,12 @@ javac -source 17 -target 17 -Xlint:-options -encoding UTF-8 \
 
 # 3. align + sign. The key is never committed. Without one, a local key is created with a throwaway password:
 #    fine for your own TV. For APKs you publish, use your own: KEYSTORE=… KEYSTORE_PASS=… ./build.sh
+# The release key (release.keystore + release.keystore.pass, kept out of git) when it's here, so your own builds
+# and GitHub's releases can update each other.
+if [ -z "${KEYSTORE:-}" ] && [ -f release.keystore ] && [ -f release.keystore.pass ]; then
+  KEYSTORE=release.keystore
+  KEYSTORE_PASS=$(cat release.keystore.pass)
+fi
 KS=${KEYSTORE:-ksar.keystore}
 PASS=${KEYSTORE_PASS:-android}
 if [ ! -f "$KS" ]; then
