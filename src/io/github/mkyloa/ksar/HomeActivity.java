@@ -480,10 +480,15 @@ public class HomeActivity extends Activity implements Ha.Listener {
         String name = "ksar-settings-" + new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()) + ".json";
         sheet("backup", Arrays.asList("save to downloads · " + name, "restore from a file…"), 0, i -> {
             if (i == 1) {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+                if (getPackageManager().queryIntentActivities(pick, 0).isEmpty()) { // many TVs ship without a picker
+                    sheet("backup", Arrays.asList("this tv has no file picker: install a file manager (material files, "
+                            + "cx file explorer…) and try again, or restore with tools/settings.sh"), 0, x -> backupSheet(), null, this::backupSheet);
+                    return;
+                }
                 closeSheet();
                 try {
-                    startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("*/*")
-                            .addCategory(Intent.CATEGORY_OPENABLE), null), 9);
+                    startActivityForResult(Intent.createChooser(pick, null), 9);
                 } catch (Exception ignored) {
                 }
                 return;
@@ -3526,7 +3531,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 });
             }
             TextView name = text(dot < 0 ? item : item.substring(0, dot), 13, theme.fg);
-            name.setSingleLine(true);
+            if (dot < 0) name.setMaxLines(3); // a line without a value may wrap (release notes, messages)
+            else name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             it.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
             TextView value = dot < 0 ? null : text(item.substring(dot + 3), 13, theme.dimFg);

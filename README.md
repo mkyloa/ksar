@@ -46,7 +46,9 @@ It shows up as an app called **ksar**, so you can try it before making it your h
 
 ksar looks for a newer release on GitHub once a day while the home screen is up; an `↑ 1.2.0` in the top bar means there is one. ⚙ › update shows what's in it and installs it: ksar checks that the download is ksar, signed with the same key and newer, then hands it to Android, which asks you to confirm. The first time, Android also asks you to let ksar install apps. Config `"updates": false` turns the daily check off.
 
-Releases are signed with the project's release key. A copy you built yourself is signed with your own key, so the first release can't install over it: back up your settings (`tools/settings.sh … save`), uninstall ksar, install the release, then restore.
+Releases are signed with the project's release key. A copy you built yourself is signed with your own key, so the first release can't install over it: ⚙ › backup › save, uninstall ksar, install the release, then ⚙ › backup › restore. After an update, ksar shows once what the new version brought.
+
+If ksar ever crashes, ⚙ › about shows when and where (the first lines of the stack trace); it's also in `Android/data/io.github.mkyloa.ksar/files/crash.txt`.
 
 ### Connect Home Assistant (optional)
 
@@ -197,7 +199,9 @@ Leave anything destructive out of `rooms`, such as a "shut everything down" scri
 
 ## Back up your settings
 
-Favourites, rows, hidden apps and the look live on the TV. ksar keeps a copy in a file that follows every change, and `tools/settings.sh` saves it to your computer or puts it back, for example after a reinstall:
+Favourites, rows, hidden apps and the look live on the TV. ⚙ › backup saves them to the TV's Downloads folder, where they outlive uninstalling ksar, and restores a backup through a file picker. Many TVs ship without one: install a file manager such as Material Files first.
+
+ksar also keeps a copy in a file that follows every change, and `tools/settings.sh` saves it to your computer or puts it back over adb:
 
 ```sh
 ./tools/settings.sh <tv-ip>:5555 save            # -> ksar-settings.json

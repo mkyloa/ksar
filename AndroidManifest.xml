@@ -32,6 +32,11 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
         </intent>
+        <!-- A file manager to pick a settings backup with (⚙ › backup › restore). -->
+        <intent>
+            <action android:name="android.intent.action.GET_CONTENT" />
+            <data android:mimeType="*/*" />
+        </intent>
         <!-- The TV's live-TV app, for switching to an HDMI input. -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
