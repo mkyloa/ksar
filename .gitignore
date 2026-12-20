@@ -1,0 +1,9 @@
+build/
+*.keystore
+.keystore
+# your own setup, kept out of the repo
+config.json
+deploy.local.sh
+PLAN.md
+.DS_Store
+ksar-settings.json

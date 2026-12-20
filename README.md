@@ -1,0 +1,185 @@
+# ksar
+
+**ksar** (from Arabic *qṣar*, a fortified desert village): the home screen for [Erg](https://github.com/mkyloa/erg).
+
+A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's colour themes.
+
+![ksar on a TV](docs/screenshot.png)
+
+- **Light:** plain Java on framework views only. No AndroidX, Kotlin, Compose or Leanback, and no libraries at all. The APK is ~200 KB, most of it the font.
+- **Measured on a TCL C7K (Android 14, 2.4 GB RAM):**
+  - **RAM:** 30–40 MB when idle on the home screen (PSS). About 15 MB of that is ksar's own; the rest is system libraries, and the figure depends on how many other running apps share them.
+  - **Start time:** 0.5 s from cold, 70 ms when it's already running.
+  - **Compared with:** the stock Google TV launcher was ~54 MB and Projectivy 41–53 MB plus swap, on the same TV or emulator.
+- **Rows:**
+  - **Now playing:** shown while something plays.
+  - **Home Assistant tiles:** lights, switches, scenes, scripts and a vacuum, updated live over the websocket API.
+  - **Favourites**, then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
+  - **HDMI inputs**, using the names you gave them on the TV.
+- **Top bar:** Waybar-style row markers, a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), and how many lights are on.
+- **Themes:** all of [Omarchy](https://github.com/basecamp/omarchy)'s colour themes, with a live preview, and JetBrains Mono for the text.
+- **Tiles your way:** three app sizes (5, 6 or 7 per row), and three tile styles: TV banners, icons with names, or names only. Installed icon packs (the ADW / Nova format, including Projectivy's banner packs) show up as extra styles.
+- **Phone apps too:** sideloaded apps that have no TV launcher entry can be shown with ⚙ › phone apps.
+- **Your own names and banners:** rename any app or give it your own banner image from the config file.
+- **At power-on:** open a chosen app or HDMI input when the TV boots or wakes on the home screen.
+- **Configured from the couch:** reorder, hide and favourite apps, pick which rows the home screen shows, and change size, tiles and theme with the remote. The Home Assistant tiles come from one JSON file that Home Assistant serves.
+
+Status: **experimental (v0.1)**. Tested on one TV so far. Android TV 14 (API 34) or newer only.
+
+## Install
+
+Build it (see below) or take `ksar.apk` from the releases, then:
+
+```sh
+adb connect <tv-ip>:5555
+adb -s <tv-ip>:5555 install -r ksar.apk
+```
+
+It shows up as an app called **ksar**, so you can try it before making it your home screen.
+
+### Connect Home Assistant (optional)
+
+1. **Create a token.** In Home Assistant, go to your profile › Security › Long-lived access tokens › Create token, and name it `ksar`. Select the token and copy it: the copy button only works when Home Assistant is served over https.
+2. **Push it to the TV.** The script reads the token from your clipboard, checks it against Home Assistant, and pushes it to the TV. The app moves it into private storage straight away:
+   ```sh
+   ./tools/push-token.sh <tv-ip>:5555 http://<home-assistant>:8123
+   ```
+3. **Publish the config.** Copy `config.example.json` to `config.json` and edit it (see below). Put it in Home Assistant's `www` folder as `www/ksar/config.json`, using the Samba, SSH or File editor add-on. Home Assistant then serves it at `/local/ksar/config.json`. ksar reads it again whenever it comes to the front, and with ⚙ › reload config.
+
+### Now playing (optional, one-time grant)
+
+Android only shares the list of playing media sessions with an app that's allowed to listen to notifications. ksar's listener is empty and ignores every notification. To allow it:
+
+```sh
+adb -s <tv-ip>:5555 shell cmd notification allow_listener io.github.mkyloa.ksar/.MediaListener
+# undo: … cmd notification disallow_listener io.github.mkyloa.ksar/.MediaListener
+```
+
+### Make it the home screen
+
+```sh
+adb -s <tv-ip>:5555 shell cmd role add-role-holder android.app.role.HOME io.github.mkyloa.ksar
+```
+
+To undo it, give the role back to your previous launcher. `cmd role get-role-holders android.app.role.HOME` shows which one holds it before you switch:
+
+```sh
+adb -s <tv-ip>:5555 shell cmd role add-role-holder android.app.role.HOME <previous.launcher.package>
+```
+
+On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbehaves after a reboot, run `cmd appops set io.github.mkyloa.ksar AUTO_START allow`.
+
+## Remote
+
+| Where | OK | Long-press OK (or Menu key) |
+|---|---|---|
+| now playing | back to the playing app | play / pause |
+| light / switch | toggle | lights: brightness mode (`◀ 60% ▶`), then left/right moves it in 5% steps, with an extra stop at 1% before off. OK, Back, Up or Down ends it. Hold OK once more to **move** the tile with left/right. |
+| scene / script / button | run (stops a running script) | move the tile with left/right |
+| vacuum | start, or send it back to the dock while it's cleaning | move the tile with left/right |
+| input | switch the TV to it | |
+| favourite, or app in your own row | open | menu: move, remove, add to favourites, put in row, hide, app info. In **move** mode, left/right shifts the tile. |
+| app | open | menu: add to favourites, put in row, hide, app info |
+| ⚙ (top right) | settings in three sections: look (theme, wallpaper, app size, tiles, tile background, tile borders), home screen (favourites, alignment, rows, hidden apps, phone apps, at power-on) and system. Each line shows its current value; Back in a sub-menu returns to settings. | |
+
+Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite.
+
+**Your own rows:** "put in row" offers the rows you already have, then names for a new one: streaming, music, games, tools, kids, tv, plus any names listed under `categories` in the config. A row appears with its first app and disappears when its last app leaves. An app lives in one place: favourites, one row, or the apps grid.
+
+**At power-on:** ⚙ › at power-on picks an app or HDMI input to open when the TV boots, or wakes with the home screen in front. It only works once ksar is the home screen, because Android doesn't let a background app open things.
+
+**Icon packs:** sideload an icon-pack app (one made for Projectivy, or for phone launchers) and it appears under ⚙ › tiles. Wide art fills the tile like a banner; square icons sit above the app's name. Packs list apps by their phone names, so ksar also tries each TV app's phone twin (for example YouTube for YouTube TV). Apps the pack doesn't cover keep their own banner. Art with a see-through background keeps it, so the tile's own colour shows behind the logo.
+
+**Your own icons:** long-press OK on an app or an input › change icon. Pick any picture from an installed icon pack (the ones named like the app come first), or an image file through a file manager on the TV. "back to default" undoes it. The picker lists every picture in the pack, including ones no app is mapped to (consoles, for example).
+
+**Apps at the bottom:** ⚙ › apps on a short page › at the bottom. When the whole home screen fits without scrolling, the lights and now-playing rows stay at the top and the app rows (favourites, your rows, apps, inputs) sit at the bottom edge; the spare room goes between them. A page longer than the screen is unaffected.
+
+**All apps:** ⚙ › all apps lists everything that can be opened on the TV, phone apps and hidden ones included. OK on an app: open, add to or remove from favourites, hide or show, app info, uninstall (Android asks to confirm). A phone app added to favourites stays visible even with "phone apps" off.
+
+**Row order:** ⚙ › row order lists the sections of the home screen. OK picks one up, Up/Down carries it, OK puts it down.
+
+**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons and vacuums Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
+
+**Wallpaper:** ⚙ › wallpaper picks an image file on the TV, switches back to the config's wallpaper or to none, and sets how much it is dimmed.
+
+**Favourites per row:** ⚙ › favourites sets after how many favourites the row wraps onto a new line. By default it is one row that scrolls sideways.
+
+**Tile background:** ⚙ › tile background sets how solid the app tiles are, from 100% down to none. Lower values let the wallpaper show through; at "none" a tile has no fill and no border until focused, so only the icon sits on the wallpaper.
+
+A tile turns red with **failed** if Home Assistant rejects a command. It shows **no response** if the device hasn't changed within 6 s, which usually means the device is offline even though Home Assistant still shows its last state.
+
+## Config
+
+The keys, with comments (`config.example.json` is a plain starting point):
+
+```jsonc
+{
+  "theme": "gruvbox",                     // default theme (as in Erg); the ⚙ picker on the TV overrides it
+  "app_size": "medium",                   // small, medium or large (7, 6 or 5 per row); ⚙ › app size overrides it
+  "favourites_per_row": 0,                // favourites wrap onto a new line after this many; 0 = one row that scrolls sideways
+  "never": [],                            // entities ⚙ › lights must never offer, e.g. a script that shuts things down
+  "tile_borders": "always",               // or "focused": only the selected tile has a border
+  "text_size": "normal",                  // small, normal, large or extra large; ⚙ › text size overrides it
+  "markers": true,                        // false hides the logo and the row numbers in the top-left corner
+  "pin_apps": false,                      // true: when everything fits on one screen, the app rows sit at the bottom of it
+  "align": "left",                        // or "centre": rows and their headings sit in the middle of the screen
+  "tile_background": 100,                 // how solid the app tiles' own background is, 0–100; 0 = no fill or border, just the icon
+  "tiles": "banners",                     // banners, icons, text or pack:<icon pack package>; ⚙ › tiles overrides it
+  "phone_apps": false,                    // also list apps without a TV launcher entry; ⚙ › phone apps overrides it
+  "categories": ["anime", "work"],        // extra names offered by "put in row"
+  "apps": {                               // per app: your own name and/or banner (a Home Assistant path or a URL)
+    "org.jellyfin.androidtv": { "name": "films", "banner": "/local/ksar/films.png" } },
+  "favorites": ["org.jellyfin.androidtv"], // only seeds the first run; reorder on the TV afterwards
+  "rooms": [                              // Home Assistant tiles: light, switch, fan, input_boolean,
+    { "name": "living room", "lights": [  // scene, script, button and vacuum entities
+      { "id": "light.living_room_ceiling", "name": "ceiling" } ] } ],
+  "status": [                             // top bar: a sensor (value + unit) or weather (temperature + state)
+    { "id": "sensor.living_room_temperature", "name": "inside" },
+    { "id": "weather.forecast_home", "name": "out" } ],
+  "inputs": true,                         // HDMI row
+  "now_playing": true,                    // needs the one-time grant above
+  "wallpaper": "",                        // e.g. "/local/ksar/wall.jpg" (on Home Assistant) or any URL
+  "wallpaper_dim": 0.78                   // theme-coloured veil over the wallpaper, 0..1
+}
+```
+
+Banners are fetched once and kept. After replacing an image under the same name, use ⚙ › reload config to fetch it again. A 16:9 image fits best, such as 320×180.
+
+Leave anything destructive out of `rooms`, such as a "shut everything down" script. One press of OK runs it.
+
+## Back up your settings
+
+Favourites, rows, hidden apps and the look live on the TV. ksar keeps a copy in a file that follows every change, and `tools/settings.sh` saves it to your computer or puts it back, for example after a reinstall:
+
+```sh
+./tools/settings.sh <tv-ip>:5555 save            # -> ksar-settings.json
+./tools/settings.sh <tv-ip>:5555 restore
+```
+
+The Home Assistant token is never in that file. Push it again with `push-token.sh`.
+
+## Build
+
+You need JDK 17 and the Android SDK. `build.sh` expects build-tools 36.0.0 and the android-37 platform; for other versions, change the two paths at the top of the script. There's no Gradle.
+
+```sh
+ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
+```
+
+`build.sh` runs `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directly. If you don't have a key, it creates a local one with a throwaway password, which is fine for your own TV. For APKs you hand to other people, sign with your own key: `KEYSTORE=… KEYSTORE_PASS=… ./build.sh`.
+
+`python3 tools/themes.py` regenerates `assets/themes.json` from Omarchy's repository. It needs the `gh` CLI.
+
+### Code
+
+| File | What |
+|---|---|
+| `HomeActivity.java` | the whole UI: rows, tiles, keys, sheets, now playing, inputs, wallpaper |
+| `Ha.java` | a ~400-line Home Assistant websocket client: auth, `subscribe_entities`, `call_service`, ping |
+| `Apps.java` | the app list, banners and icons cached as raw pixels and drawn as hardware bitmaps, icon packs |
+| `Theme.java` | the Omarchy palettes |
+| `MediaListener.java` | the empty notification listener behind "now playing" |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The theme colours come from Omarchy (MIT) and the font is JetBrains Mono (SIL OFL 1.1). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). ksar is not affiliated with Omarchy.

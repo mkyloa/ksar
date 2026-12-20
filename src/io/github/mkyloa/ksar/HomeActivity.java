@@ -1,0 +1,3010 @@
+package io.github.mkyloa.ksar;
+
+import android.app.Activity;
+import android.app.ActivityOptions;
+import android.app.PendingIntent;
+import android.content.ComponentCallbacks2;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.media.tv.TvContract;
+import android.media.tv.TvInputInfo;
+import android.media.tv.TvInputManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.format.DateFormat;
+import android.text.style.ForegroundColorSpan;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.IntConsumer;
+
+/**
+ * The whole launcher: an Omarchy-style top bar, then rows (now playing, lights, favourites, your own rows, apps, inputs).
+ * Everything is plain framework views; tiles carry a {@link Tile} tag and all OK / long-OK handling goes through
+ * {@link #dispatchKeyEvent}.
+ */
+public class HomeActivity extends Activity implements Ha.Listener {
+    private static final int GAP = 10, SIDE = 40; // dp
+    private static final String[] ROWS = {"now playing", "lights", "favourites", "apps", "inputs"};
+    private static final String[] SIZES = {"small", "medium", "large"};
+    private static final String CONFIG_PATH = "/local/ksar/config.json";
+    private static final float ZOOM = 1.04f; // focused tile
+
+    /** Tag on every focusable tile. */
+    private static final class Tile {
+        final String key;
+        final Runnable click, hold;
+        boolean bare; // no fill and no border until it's focused
+
+        Tile(String key, Runnable click, Runnable hold) {
+            this.key = key;
+            this.click = click;
+            this.hold = hold;
+        }
+    }
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "home-io"));
+    private SharedPreferences prefs;
+    private float density;
+    private Theme theme;
+    private Typeface mono;
+
+    // views
+    private FrameLayout root, overlay;
+    private LinearLayout content;
+    private ScrollView scroll;
+    private TextView clock, haInfo, statusTv, nowTitle, nowSub;
+    private final List<View> rows = new ArrayList<>();       // focusable rows top to bottom; the markers follow them
+    private final List<TextView> markers = new ArrayList<>();
+    private boolean built, started;
+
+    // apps
+    private List<Apps.App> apps = new ArrayList<>();
+    private String appsPrint = "";
+    private final Map<String, Bitmap> art = new HashMap<>();      // pkg -> banner, "i:"+pkg -> icon
+    private final Map<String, AppTile> appTiles = new HashMap<>();
+    private int cols = 6, tileW = 135, tileH = 76;  // dp; the "app size" setting
+    private String tiles = "banners";               // banners | icons | text | pack:<icon pack package>
+    private int favCols;                            // favourites wrap after this many (0 = one row that scrolls sideways)
+    private boolean borders = true, centred;        // a thin border on every tile (or only the focused one); rows in the middle
+    private float fontScale = 1f;                   // ⚙ › text size
+    private static final String[] FONTS = {"small", "normal", "large", "extra large"};
+    private static final float[] FONT_SCALES = {0.88f, 1f, 1.15f, 1.3f};
+    private boolean showMarkers = true;             // the logo and the row numbers in the top-left corner
+    private boolean pinApps, spaced;                // when everything fits on one screen, the app rows sit at its bottom
+    private List<Apps.App> sheetApps;               // set just before sheet(): its lines get these apps' icons
+    private int orderGrab = -1;                     // the line picked up in ⚙ › row order
+    private int settingsAt;                         // where ⚙ was left, to come back to it from a sub-menu
+    private int tileFill = 100;                     // how solid the app tiles' own background is, in percent (0 = just the icon)
+    private JSONObject icons = new JSONObject();    // pictures picked on the TV: app package or "input:<id>" -> source
+    private String iconFor;                         // the tile a file is being picked for
+    private android.widget.GridView picker;         // the icon pack browser, while it's open
+    private IntConsumer pickerPick;
+    private int sheetSeq;
+    private final Map<String, Bitmap> thumbs = new HashMap<>();
+    private final Set<String> rowsOff = new HashSet<>();
+    private long autoAt;                            // when the TV booted or woke, for the "at power-on" setting
+    private String lastExport = "";
+    private static final String[] BACKUP_KEYS = {"favs", "cats", "hidden", "rows_off", "theme", "size", "tiles", "auto", "phone", "fav_cols", "icons", "wall", "wall_dim", "tile_bg", "lights_order", "borders", "align", "lights_own", "rows_order", "pin", "markers", "font"};
+    private long stoppedAt;
+    private boolean frontAtSleep;
+    private boolean forceConfig;
+    /** Arms "at power-on" when the TV wakes, but only if the home screen was in front when it went to sleep. */
+    private final android.content.BroadcastReceiver screenOn = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, Intent i) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                frontAtSleep = started || now - stoppedAt < 2000; // the activity may stop just before the screen does
+                return;
+            }
+            if (!frontAtSleep) return;
+            frontAtSleep = false;
+            autoAt = now;
+            if (started) ui.postDelayed(HomeActivity.this::runAuto, 300);
+        }
+    };
+    /** An app was installed, updated or removed while ksar is running. */
+    private final android.content.BroadcastReceiver packages = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context c, Intent i) {
+            appsPrint = null; // even with the same name, its banner or activity may have changed
+            if (!started || !built) return;
+            dismissSheet();
+            endModes();
+            refreshApps();
+            render(focusKey());
+        }
+    };
+    private final Object exportToken = new Object();
+    private final SharedPreferences.OnSharedPreferenceChangeListener exportOnChange = (p, key) -> {
+        if (key == null || !Arrays.asList(BACKUP_KEYS).contains(key)) return;
+        ui.removeCallbacksAndMessages(exportToken);
+        ui.postDelayed(this::exportSettings, exportToken, 1000);
+    };
+    private int artGen;                             // bumps when the cached art no longer fits (size or style changed)
+    private final Set<String> loading = new HashSet<>();
+    private final List<String> favs = new ArrayList<>();
+    private final Set<String> hidden = new LinkedHashSet<>();
+    private final Map<String, List<String>> cats = new LinkedHashMap<>(); // the user's own rows: name -> apps, in order
+    private static final String[] CAT_NAMES = {"streaming", "music", "games", "tools", "kids", "tv"};
+
+    // lights
+    private JSONObject config = new JSONObject();
+    private Ha ha;
+    private String haStatus = "";
+    private final Map<String, LightTile> lightTiles = new LinkedHashMap<>();
+    /** Domains that are simply on/off: they count in "n on", "all off" turns them off. */
+    private static final Set<String> SWITCHY = new HashSet<>(Arrays.asList("light", "switch", "fan", "input_boolean"));
+
+    // now playing (needs the notification-listener grant, see README) and TV inputs
+    private MediaSessionManager msm;
+    private MediaController media;
+    private boolean mediaAllowed, nowShown;
+    private List<TvInputInfo> inputs = new ArrayList<>();
+
+    // wallpaper
+    private String wallKey = "";
+    private Bitmap wall;
+
+    // modes
+    private LightTile adjusting, heldLight;
+    private String moving;                          // an app's package, or "light:<entity>"
+    private boolean sheetOpen, centerDown, longFired, swallow;
+    private Runnable sheetBack;
+    private String sheetReturnKey;
+
+    // ---- lifecycle --------------------------------------------------------------------------------------------
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        prefs = getSharedPreferences("home", MODE_PRIVATE);
+        density = getResources().getDisplayMetrics().density;
+        mono = font("fonts/mono.ttf", Typeface.MONOSPACE);
+        getExternalFilesDir(null); // creates Android/data/<pkg>/files for the adb setup push
+        loadList("favs", favs);
+        loadCats();
+        List<String> h = new ArrayList<>();
+        loadList("hidden", h);
+        hidden.addAll(h);
+        try {
+            config = new JSONObject(prefs.getString("config", "{}"));
+        } catch (Exception e) {
+            config = new JSONObject();
+        }
+        theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
+        if (prefs.getInt("art_v", 0) != 2) { // the pixel cache changed shape (see-through banners): start it over
+            File[] old = new File(getCacheDir(), "art").listFiles();
+            if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            prefs.edit().putInt("art_v", 2).apply();
+        }
+        applyLook();
+        root = new FrameLayout(this);
+        setContentView(root);
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> onFocusMoved(newF));
+        prefs.registerOnSharedPreferenceChangeListener(exportOnChange);
+        ui.postDelayed(this::exportSettings, exportToken, 3000); // so the backup file exists before any change
+        android.content.IntentFilter screen = new android.content.IntentFilter(Intent.ACTION_SCREEN_ON);
+        screen.addAction(Intent.ACTION_SCREEN_OFF);
+        registerReceiver(screenOn, screen);
+        android.content.IntentFilter pk = new android.content.IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        pk.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        pk.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        pk.addDataScheme("package");
+        registerReceiver(packages, pk);
+        int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        if (boot != prefs.getInt("boot", -1)) { // first start since the TV booted
+            prefs.edit().putInt("boot", boot).apply();
+            if (android.os.SystemClock.elapsedRealtime() < 180_000) autoAt = android.os.SystemClock.elapsedRealtime();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        unregisterReceiver(screenOn);
+        unregisterReceiver(packages);
+        prefs.unregisterOnSharedPreferenceChangeListener(exportOnChange);
+        ui.removeCallbacksAndMessages(null);
+        stopHa();
+        io.shutdown();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        importSetup();
+        if (importRestore()) built = false;
+        boolean appsChanged = refreshApps() | refreshInputs();
+        startMedia();
+        if (!built || appsChanged) render(built ? focusKey() : null);
+        ui.post(tick);
+        fetchConfig();
+        startHa();
+        loadWallpaper();
+        if (autoAt != 0) ui.postDelayed(this::runAuto, 300);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        started = false;
+        stoppedAt = android.os.SystemClock.elapsedRealtime();
+        ui.removeCallbacks(tick);
+        dismissSheet(); // also undoes an unsaved theme preview
+        endModes();
+        stopHa();
+        stopMedia();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // Home pressed while already home: back to the start position.
+        if (importSetup()) { stopHa(); fetchConfig(); startHa(); } // push-token.sh while Home is on screen
+        if (importRestore()) { // settings.sh restore while Home is on screen
+            refreshApps();
+            render(null);
+        }
+        endModes();
+        dismissSheet();
+        if (scroll != null) scroll.smoothScrollTo(0, 0);
+        View v = defaultTile();
+        if (v != null) v.requestFocus();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // In the background and the system wants memory back: drop the views and bitmaps, rebuild on return.
+        if (!started && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            root.removeAllViews();
+            art.clear();
+            appTiles.clear();
+            lightTiles.clear();
+            loading.clear();
+            wall = null;
+            wallKey = "";
+            built = false;
+        }
+    }
+
+    // ---- setup push + config ----------------------------------------------------------------------------------
+
+    /** adb push setup.json {"ha": "http://…:8123", "token": "…"} into Android/data/<pkg>/files once; moved to private prefs. */
+    private boolean importSetup() {
+        File dir = getExternalFilesDir(null);
+        File f = dir == null ? null : new File(dir, "setup.json");
+        if (f == null || !f.exists()) return false;
+        try {
+            JSONObject o = new JSONObject(read(new FileInputStream(f)));
+            SharedPreferences.Editor e = prefs.edit();
+            if (o.has("ha")) {
+                String ha = o.getString("ha").trim().replaceAll("/+$", "");
+                e.putString("ha", ha.matches("(?i)^https?://.*") ? ha : "http://" + ha);
+            }
+            if (o.has("token")) e.putString("token", o.getString("token"));
+            e.apply();
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    // ---- settings backup --------------------------------------------------------------------------------------
+
+    /**
+     * Favourites, rows, hidden apps and the look, as one JSON file next to where setup.json is pushed: it follows
+     * every change, so `adb pull` always gets the current state. Never the Home Assistant token.
+     */
+    private void exportSettings() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ksar_settings", 1);
+            Map<String, ?> all = prefs.getAll();
+            for (String k : BACKUP_KEYS) {
+                Object v = all.get(k);
+                if (v == null) continue;
+                if (k.equals("favs") || k.equals("cats") || k.equals("hidden") || k.equals("rows_off")) v = new JSONArray((String) v);
+                o.put(k, v);
+            }
+        } catch (Exception e) {
+            return;
+        }
+        String s = o.toString();
+        if (s.equals(lastExport)) return;
+        lastExport = s;
+        File dir = getExternalFilesDir(null);
+        if (dir == null) return;
+        io.execute(() -> {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(dir, "settings.json"))) {
+                out.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    /** adb push a saved settings.json back as restore.json: it replaces the settings above, once. */
+    private boolean importRestore() {
+        File dir = getExternalFilesDir(null);
+        File f = dir == null ? null : new File(dir, "restore.json");
+        if (f == null || !f.exists()) return false;
+        try {
+            JSONObject o = new JSONObject(read(new FileInputStream(f)));
+            if (o.optInt("ksar_settings") != 1) return false;
+            SharedPreferences.Editor e = prefs.edit();
+            for (String k : BACKUP_KEYS) { // each key only in the type the app reads it as; anything else is dropped
+                e.remove(k);
+                Object v = o.opt(k);
+                boolean list = k.equals("favs") || k.equals("cats") || k.equals("hidden") || k.equals("rows_off") || k.equals("lights_order") || k.equals("lights_own") || k.equals("rows_order");
+                if (k.equals("phone")) {
+                    if (v instanceof Boolean) e.putBoolean(k, (Boolean) v);
+                } else if (list) {
+                    if (v instanceof JSONArray) e.putString(k, v.toString());
+                    else if (k.equals("favs")) e.putString(k, "[]"); // keeps the config from seeding favourites again
+                } else if (v instanceof String) e.putString(k, (String) v);
+            }
+            e.commit();
+            loadList("favs", favs);
+            loadCats();
+            List<String> h = new ArrayList<>();
+            loadList("hidden", h);
+            hidden.clear();
+            hidden.addAll(h);
+            theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
+            applyLook();
+            appsPrint = null; // "phone apps" may have changed
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        }
+    }
+
+    // ---- at power-on ------------------------------------------------------------------------------------------
+
+    private boolean isHome() {
+        android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        return ri != null && ri.activityInfo != null && getPackageName().equals(ri.activityInfo.packageName);
+    }
+
+    /** Right after the TV boots, or wakes with the home screen in front: open the chosen app or input. */
+    private void runAuto() {
+        long at = autoAt;
+        autoAt = 0;
+        String auto = prefs.getString("auto", "");
+        if (at == 0 || !started || auto.isEmpty() || android.os.SystemClock.elapsedRealtime() - at > 5000 || !isHome()) return;
+        dismissSheet();
+        if (auto.startsWith("app:")) {
+            Apps.App a = app(auto.substring(4));
+            if (a != null && !hidden.contains(a.pkg)) launch(a);
+        } else if (auto.startsWith("input:")) openInput(auto.substring(6));
+    }
+
+    private String inputName(TvInputInfo i) {
+        CharSequence custom = i.loadCustomLabel(this);
+        return (custom == null || custom.toString().trim().isEmpty() ? String.valueOf(i.loadLabel(this)) : custom.toString())
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private String autoName(String auto) {
+        if (auto.startsWith("app:")) {
+            Apps.App a = app(auto.substring(4));
+            if (a != null && !hidden.contains(a.pkg)) return a.label.toLowerCase(Locale.ROOT);
+        } else if (auto.startsWith("input:")) {
+            for (TvInputInfo i : inputs) if (i.getId().equals(auto.substring(6))) return inputName(i);
+        }
+        return "home screen";
+    }
+
+    private void autoSheet() {
+        List<String> values = new ArrayList<>(), items = new ArrayList<>();
+        values.add("");
+        for (TvInputInfo i : inputs) values.add("input:" + i.getId());
+        for (Apps.App a : apps) if (!hidden.contains(a.pkg)) values.add("app:" + a.pkg);
+        for (String v : values) items.add(autoName(v));
+        String title = isHome() ? "at power-on, open" : "at power-on, open (once ksar is home)";
+        sheet(title, items, Math.max(0, values.indexOf(prefs.getString("auto", ""))), i -> {
+            prefs.edit().putString("auto", values.get(i)).apply();
+            settings();
+        }, null, this::settings);
+    }
+
+    // ---- per-app name and banner from the config ---------------------------------------------------------------
+
+    private JSONObject override(String pkg) {
+        JSONObject o = config.optJSONObject("apps");
+        return o == null ? null : o.optJSONObject(pkg);
+    }
+
+    /** A config path ("/local/ksar/x.png", served by Home Assistant) or a full URL. */
+    private String url(String w) {
+        if (w == null || w.isEmpty()) return "";
+        return w.startsWith("http") ? w : prefs.getString("ha", "") + (w.startsWith("/") ? "" : "/") + w;
+    }
+
+    private void fetchConfig() {
+        String base = prefs.getString("ha", null);
+        if (base == null) return;
+        io.execute(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + CONFIG_PATH + "?t=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(4000);
+                c.setUseCaches(false);
+                if (c.getResponseCode() == 200) {
+                    String s = read(c.getInputStream());
+                    new JSONObject(s); // valid?
+                    ui.post(() -> applyConfig(s));
+                }
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void applyConfig(String s) {
+        if (!forceConfig && s.equals(prefs.getString("config", null)) && built) return;
+        forceConfig = false;
+        try {
+            config = new JSONObject(s);
+        } catch (Exception e) {
+            return;
+        }
+        prefs.edit().putString("config", s).apply();
+        boolean firstConfig = !prefs.contains("favs");
+        if (firstConfig) {
+            JSONArray f = config.optJSONArray("favorites");
+            favs.clear();
+            if (f != null) for (int i = 0; i < f.length(); i++) favs.add(f.optString(i));
+            saveList("favs", favs);
+        }
+        if (!prefs.contains("theme")) theme = Theme.get(this, config.optString("theme", Theme.DEFAULT));
+        dismissSheet();
+        endModes();
+        applyLook();
+        refreshApps(); // per-app names and banners may have changed
+        refreshInputs();
+        stopHa();
+        startHa();
+        stopMedia();
+        startMedia();
+        loadWallpaper();
+        render(firstConfig ? defaultKey() : focusKey()); // first run: favourites just appeared, start on the first one
+    }
+
+    /** Tile size, tile style and hidden rows: the TV's own settings win over the config file's defaults. */
+    private void applyLook() {
+        String size = prefs.getString("size", config.optString("app_size", "medium"));
+        int c = size.equals("small") ? 7 : size.equals("large") ? 5 : 6;
+        String t = prefs.getString("tiles", config.optString("tiles", "banners"));
+        int fc = 0;
+        try {
+            fc = Integer.parseInt(prefs.getString("fav_cols", String.valueOf(config.optInt("favourites_per_row", 0))));
+        } catch (Exception ignored) {
+        }
+        if (fc < 2) fc = 0;
+        if (c != cols || !t.equals(tiles)) dropArt();
+        cols = c;
+        tileW = c == 7 ? 115 : c == 5 ? 160 : 135;
+        tileH = c == 7 ? 65 : c == 5 ? 90 : 76;
+        favCols = Math.min(fc, c); // no more than fit on the screen
+        borders = !prefs.getString("borders", config.optString("tile_borders", "always")).equals("focused");
+        int font = Arrays.asList(FONTS).indexOf(prefs.getString("font", config.optString("text_size", "normal")));
+        fontScale = font < 0 ? 1f : FONT_SCALES[font];
+        showMarkers = prefs.getString("markers", config.optBoolean("markers", true) ? "shown" : "hidden").equals("shown");
+        pinApps = prefs.getString("pin", config.optBoolean("pin_apps", false) ? "bottom" : "top").equals("bottom");
+        centred = prefs.getString("align", config.optString("align", "left")).startsWith("cent");
+        String bg = prefs.getString("tile_bg", config.optString("tile_background", "100"));
+        try {
+            tileFill = bg.equals("clear") ? 0 : bg.equals("solid") ? 100 : Math.max(0, Math.min(100, Integer.parseInt(bg)));
+        } catch (Exception e) {
+            tileFill = 100;
+        }
+        tiles = t;
+        try {
+            icons = new JSONObject(prefs.getString("icons", "{}"));
+        } catch (Exception e) {
+            icons = new JSONObject();
+        }
+        List<String> off = new ArrayList<>();
+        loadList("rows_off", off);
+        rowsOff.clear();
+        rowsOff.addAll(off);
+    }
+
+    private boolean phoneApps() {
+        return prefs.getBoolean("phone", config.optBoolean("phone_apps", false));
+    }
+
+    private String sizeName() {
+        return cols == 7 ? "small" : cols == 5 ? "large" : "medium";
+    }
+
+    private String packTag() {
+        return tiles.startsWith("pack:") ? Apps.packTag(tiles.substring(5)) : null;
+    }
+
+    private static String inputArt(String id) {
+        return "input_" + Integer.toHexString(id.hashCode());
+    }
+
+    /** Deletes cached pixels nothing can use any more: removed apps, other tile sizes, other icon packs. */
+    private void sweepArt() {
+        Set<String> pkgs = new HashSet<>();
+        for (Apps.App a : apps) pkgs.add(a.pkg);
+        for (TvInputInfo i : inputs) pkgs.add(inputArt(i.getId()));
+        List<String> ends = new ArrayList<>();
+        for (int[] wh : new int[][]{{tileW, tileH}}) {
+            String s = "-" + dp(wh[0]) + "x" + dp(wh[1]);
+            ends.addAll(Arrays.asList(s + ".565", s + ".8888", s + ".none", "-" + dp(wh[1] * 0.52f) + ".8888"));
+        }
+        String tag = packTag();
+        File dir = new File(getCacheDir(), "art");
+        io.execute(() -> {
+            File[] all = dir.listFiles();
+            if (all == null) return;
+            for (File f : all) {
+                String n = f.getName();
+                int dash = n.indexOf('-');
+                boolean sized = false;
+                for (String e : ends) sized |= n.endsWith(e);
+                boolean otherPack = n.contains("-k") && (tag == null || !n.contains("-" + tag));
+                if (dash <= 0 || !pkgs.contains(n.substring(0, dash)) || !sized || otherPack) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+            }
+        });
+    }
+
+    private void dropArt() {
+        art.clear();
+        loading.clear();
+        artGen++;
+    }
+
+    private boolean shown(String row) {
+        return !rowsOff.contains(row);
+    }
+
+    /** Sensors / weather shown in the top bar: config "status": [{"id": "sensor.x", "name": "study"}]. */
+    private List<String> statusIds() {
+        List<String> ids = new ArrayList<>();
+        JSONArray st = config.optJSONArray("status");
+        if (st != null) for (int i = 0; i < st.length(); i++) {
+            String id = st.optJSONObject(i) == null ? null : st.optJSONObject(i).optString("id", null);
+            if (id != null && id.indexOf('.') > 0) ids.add(id);
+        }
+        return ids;
+    }
+
+    /** Everything we subscribe to. */
+    private List<String> entityIds() {
+        LinkedHashSet<String> all = new LinkedHashSet<>(lightIds());
+        all.addAll(statusIds());
+        return new ArrayList<>(all);
+    }
+
+    /** Entity tiles in the rooms (lights, switches, scenes, scripts, vacuum…). */
+    private List<String> lightIds() {
+        List<String> ids = new ArrayList<>();
+        for (String[] d : lightDefs()) ids.add(d[0]);
+        return ids;
+    }
+
+    /**
+     * What the lights row shows, as {entity, room, name}: the list picked on the TV (⚙ › lights) once there is one,
+     * otherwise the config's "rooms".
+     */
+    private List<String[]> lightDefs() {
+        List<String[]> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        String own = prefs.getString("lights_own", null);
+        if (own != null) try {
+            JSONArray a = new JSONArray(own);
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                String id = o.optString("id", "");
+                if (id.indexOf('.') > 0 && seen.add(id)) out.add(new String[]{id, o.optString("room", ""), o.optString("name", id)});
+            }
+            return out;
+        } catch (Exception ignored) {
+            out.clear();
+            seen.clear();
+        }
+        JSONArray rooms = config.optJSONArray("rooms");
+        if (rooms != null) for (int i = 0; i < rooms.length(); i++) {
+            JSONObject room = rooms.optJSONObject(i);
+            JSONArray ls = room == null ? null : room.optJSONArray("lights");
+            if (ls != null) for (int j = 0; j < ls.length(); j++) {
+                JSONObject l = ls.optJSONObject(j);
+                String id = l == null ? "" : l.optString("id", "");
+                if (id.indexOf('.') > 0 && seen.add(id)) out.add(new String[]{id, room.optString("name", ""), l.optString("name", id)});
+            }
+        }
+        return out;
+    }
+
+    // ---- Home Assistant ---------------------------------------------------------------------------------------
+
+    private void startHa() {
+        String base = prefs.getString("ha", null), token = prefs.getString("token", null);
+        List<String> ids = entityIds();
+        if (!started || ha != null || base == null || token == null || ids.isEmpty()) {
+            updateHaInfo();
+            return;
+        }
+        try {
+            ha = new Ha(base, token, ids, this, ui);
+        } catch (RuntimeException e) { // an address that isn't a URL
+            haStatus = "bad address";
+            updateHaInfo();
+            return;
+        }
+        haStatus = "connecting…";
+        ha.start();
+        updateHaInfo();
+    }
+
+    private void stopHa() {
+        if (ha != null) ha.stop();
+        ha = null;
+        haStatus = "";
+    }
+
+    @Override
+    public void onEntity(String id) {
+        LightTile t = lightTiles.get(id);
+        if (t != null) t.update();
+        updateHaInfo();
+        updateStatus();
+    }
+
+    @Override
+    public void onCallFailed(String id, String error) {
+        LightTile t = lightTiles.get(id);
+        if (t != null) t.flash("failed");
+    }
+
+    @Override
+    public void onStatus(String status) {
+        if (ha == null) return;
+        haStatus = status;
+        updateHaInfo();
+        if (!"connected".equals(status)) for (LightTile t : lightTiles.values()) t.update();
+        updateStatus();
+    }
+
+    private Ha.Ent ent(String id) {
+        return ha == null || !"connected".equals(haStatus) ? null : ha.ents.get(id);
+    }
+
+    private TextView allCount;  // on the "turn all off" tile
+    private View allBar, allRest;
+
+    private void updateHaInfo() {
+        int on = 0, of = 0;
+        for (String id : lightIds()) {
+            if (!SWITCHY.contains(domain(id))) continue;
+            of++;
+            Ha.Ent e = ha == null ? null : ha.ents.get(id);
+            if (e != null && e.on()) on++;
+        }
+        boolean live = "connected".equals(haStatus);
+        if (allCount != null) {
+            allCount.setText(!live ? "—" : on > 0 ? on + " on" : "none on");
+            allCount.setTextColor(live && on > 0 ? theme.yellow : theme.fg);
+            ((LinearLayout.LayoutParams) allBar.getLayoutParams()).weight = live && of > 0 ? on * 100 / of : 0;
+            ((LinearLayout.LayoutParams) allRest.getLayoutParams()).weight = 100 - (live && of > 0 ? on * 100 / of : 0);
+            allBar.requestLayout();
+        }
+        if (haInfo == null) return;
+        if (prefs.getString("token", null) == null) {
+            haInfo.setText("ha · no token");
+            haInfo.setTextColor(theme.dimFg);
+        } else if (entityIds().isEmpty()) {
+            haInfo.setText("ha · no lights");
+            haInfo.setTextColor(theme.dimFg);
+        } else if (!"connected".equals(haStatus)) {
+            haInfo.setText("ha · " + (haStatus.isEmpty() ? "offline" : haStatus));
+            haInfo.setTextColor("token rejected".equals(haStatus) ? theme.red : theme.dimFg);
+        } else {
+            // with the lights row on screen its last tile says how many are on; the top bar only steps in without it
+            haInfo.setText(shown("lights") ? "" : on > 0 ? "● " + on + " on" : "○ all off");
+            haInfo.setTextColor(on > 0 ? theme.yellow : theme.dimFg);
+        }
+    }
+
+    private static String domain(String id) {
+        return id.substring(0, id.indexOf('.'));
+    }
+
+    /** OK on an entity tile: toggle, run, or start/dock depending on the domain. */
+    private void act(LightTile t) {
+        if (ha == null) return;
+        String id = t.id, d = domain(id);
+        Ha.Ent e = ent(id);
+        switch (d) {
+            case "scene":
+                ha.call("scene", "turn_on", json("entity_id", id), id);
+                break;
+            case "script":
+                ha.call("script", e != null && e.on() ? "turn_off" : "turn_on", json("entity_id", id), id);
+                break;
+            case "button":
+            case "input_button":
+                ha.call(d, "press", json("entity_id", id), id);
+                break;
+            case "vacuum":
+                boolean busy = e != null && ("cleaning".equals(e.state) || "returning".equals(e.state));
+                ha.call("vacuum", busy ? "return_to_base" : "start", json("entity_id", id), id);
+                break;
+            default:
+                ha.call(d, "toggle", json("entity_id", id), id);
+        }
+        t.expect();
+    }
+
+    /** Brightness one stop up or down: off, 1%, 5%, 10% … 100%. */
+    private void step(LightTile t, int dir) {
+        Ha.Ent e = ent(t.id);
+        if (e == null || ha == null) return;
+        long now = System.currentTimeMillis();
+        // while keys repeat, count from what was last asked for: HA's report of it arrives a moment later
+        int cur = now - t.askedAt < 2500 ? t.asked : e.on() ? Math.max(1, e.pct()) : 0;
+        int next = dir > 0 ? (cur < 1 ? 1 : cur < 5 ? 5 : Math.min(100, (cur / 5 + 1) * 5))
+                : (cur > 5 ? ((cur + 4) / 5 - 1) * 5 : cur > 1 ? 1 : 0);
+        if (next == cur) return;
+        t.asked = next;
+        t.askedAt = now;
+        if (next == 0) ha.call("light", "turn_off", json("entity_id", t.id), t.id);
+        else ha.call("light", "turn_on", json("entity_id", t.id, "brightness_pct", next), t.id);
+        t.update();
+    }
+
+    private void allOff() {
+        if (ha == null) return;
+        Map<String, JSONArray> byDomain = new LinkedHashMap<>();
+        for (String id : lightIds()) {
+            if (!SWITCHY.contains(domain(id))) continue;
+            JSONArray a = byDomain.get(domain(id));
+            if (a == null) byDomain.put(domain(id), a = new JSONArray());
+            a.put(id);
+        }
+        for (Map.Entry<String, JSONArray> e : byDomain.entrySet())
+            ha.call(e.getKey(), "turn_off", json("entity_id", e.getValue()), null);
+    }
+
+    // ---- apps -------------------------------------------------------------------------------------------------
+
+    /** @return true when the installed TV apps changed since last time */
+    private boolean refreshApps() {
+        List<Apps.App> now = new ArrayList<>();
+        StringBuilder custom = new StringBuilder();
+        boolean phone = phoneApps();
+        Set<String> tv = new HashSet<>();
+        if (!phone) for (Apps.App a : Apps.query(getPackageManager(), getPackageName(), false)) tv.add(a.pkg);
+        for (Apps.App a : Apps.query(getPackageManager(), getPackageName(), true)) {
+            // a phone app shows when "phone apps" is on, or once it was put in favourites or a row (⚙ › all apps)
+            if (!phone && !tv.contains(a.pkg) && listOf(a.pkg) == null) continue;
+            JSONObject o = override(a.pkg);
+            String name = o == null ? "" : o.optString("name", "").trim();
+            now.add(name.isEmpty() ? a : new Apps.App(a.pkg, name, a.cn));
+            if (o != null) custom.append(a.pkg).append('=').append(o.optString("banner", "")).append(';');
+        }
+        now.sort((a, b) -> a.label.toLowerCase(Locale.ROOT).compareTo(b.label.toLowerCase(Locale.ROOT)));
+        String print = Apps.fingerprint(now) + custom;
+        if (print.equals(appsPrint)) return false;
+        apps = now;
+        appsPrint = print;
+        dropArt();
+        sweepArt();
+        return true;
+    }
+
+    private Apps.App app(String pkg) {
+        for (Apps.App a : apps) if (a.pkg.equals(pkg)) return a;
+        return null;
+    }
+
+    private void launch(Apps.App a) {
+        try {
+            startActivity(Apps.launchIntent(getPackageManager(), a));
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The ordered list (favourites or one of the user's rows) this app sits in, or null when it's in "apps". */
+    private List<String> listOf(String pkg) {
+        if (favs.contains(pkg)) return favs;
+        for (List<String> l : cats.values()) if (l.contains(pkg)) return l;
+        return null;
+    }
+
+    private String catOf(String pkg) {
+        for (Map.Entry<String, List<String>> e : cats.entrySet()) if (e.getValue().contains(pkg)) return e.getKey();
+        return null;
+    }
+
+    private String keyOf(String pkg) {
+        if (pkg.startsWith("light:")) return pkg;
+        return (favs.contains(pkg) ? "fav:" : catOf(pkg) != null ? "cat:" : "app:") + pkg;
+    }
+
+    /** Takes the app out of favourites and every row (an app lives in one place), then puts it in {@code to}. */
+    private void place(String pkg, List<String> to) {
+        favs.remove(pkg);
+        for (List<String> l : cats.values()) l.remove(pkg);
+        if (to != null) to.add(pkg);
+        cats.values().removeIf(List::isEmpty); // a row exists while it has apps
+        saveList("favs", favs);
+        saveCats();
+        refreshApps(); // a phone app comes and goes with its place in a row
+    }
+
+    private void loadCats() {
+        cats.clear();
+        try {
+            JSONArray a = new JSONArray(prefs.getString("cats", "[]"));
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                List<String> l = new ArrayList<>();
+                JSONArray ap = o.optJSONArray("apps");
+                if (ap != null) for (int j = 0; j < ap.length(); j++) l.add(ap.getString(j));
+                if (!l.isEmpty()) cats.put(o.getString("name"), l);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveCats() {
+        JSONArray a = new JSONArray();
+        for (Map.Entry<String, List<String>> e : cats.entrySet())
+            a.put(json("name", e.getKey(), "apps", new JSONArray(e.getValue())));
+        prefs.edit().putString("cats", a.toString()).apply();
+    }
+
+    private void appMenu(Apps.App a) {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        boolean isFav = favs.contains(a.pkg);
+        String cat = catOf(a.pkg);
+        if (isFav || cat != null) {
+            items.add("move");
+            acts.add(() -> {
+                moving = a.pkg;
+                restyle(findTile(keyOf(a.pkg)));
+            });
+            items.add("remove from " + (isFav ? "favourites" : cat));
+            acts.add(() -> {
+                place(a.pkg, null);
+                render("app:" + a.pkg);
+            });
+        }
+        if (!isFav) {
+            items.add("add to favourites");
+            acts.add(() -> {
+                place(a.pkg, favs);
+                render("fav:" + a.pkg);
+            });
+        }
+        items.add("put in row…");
+        acts.add(() -> rowPicker(a, cat));
+        items.add("change icon…");
+        acts.add(() -> iconMenu(a.pkg, a.label.toLowerCase(Locale.ROOT)));
+        items.add("hide");
+        acts.add(() -> {
+            place(a.pkg, null);
+            hidden.add(a.pkg);
+            saveList("hidden", new ArrayList<>(hidden));
+            render(null);
+        });
+        items.add("app info");
+        acts.add(() -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+            }
+        });
+        items.add("uninstall…");
+        acts.add(() -> uninstall(a.pkg));
+        sheet(a.label.toLowerCase(Locale.ROOT), items, 0, i -> {
+            closeSheet();
+            acts.get(i).run();
+        }, null, this::closeSheet);
+    }
+
+    /** Existing rows first, then names for a new one: the built-in ones plus config "categories". */
+    private void rowPicker(Apps.App a, String current) {
+        List<String> names = new ArrayList<>(cats.keySet());
+        JSONArray extra = config.optJSONArray("categories");
+        if (extra != null) for (int i = 0; i < extra.length(); i++) {
+            String n = extra.optString(i, "").trim().toLowerCase(Locale.ROOT);
+            if (!n.isEmpty() && !names.contains(n)) names.add(n);
+        }
+        for (String n : CAT_NAMES) if (!names.contains(n)) names.add(n);
+        names.remove(current);
+        List<String> items = new ArrayList<>();
+        for (String n : names) items.add(cats.containsKey(n) ? n : "new · " + n);
+        sheet("put " + a.label.toLowerCase(Locale.ROOT) + " in", items, 0, i -> {
+            closeSheet();
+            place(a.pkg, cats.computeIfAbsent(names.get(i), k -> new ArrayList<>()));
+            render("cat:" + a.pkg);
+        }, null, this::closeSheet);
+    }
+
+    /** The light tiles in the order they were arranged on the TV; ones not arranged yet follow in the config's order. */
+    private List<String> lightOrder() {
+        List<String> saved = new ArrayList<>(), ids = lightIds(), out = new ArrayList<>();
+        loadList("lights_order", saved);
+        for (String id : saved) if (ids.contains(id) && !out.contains(id)) out.add(id);
+        for (String id : ids) if (!out.contains(id)) out.add(id);
+        return out;
+    }
+
+    private void moveTile(int dir) {
+        if (moving.startsWith("light:")) {
+            List<String> order = lightOrder();
+            int i = order.indexOf(moving.substring(6)), j = i + dir;
+            if (i < 0 || j < 0 || j >= order.size()) return;
+            order.set(i, order.get(j));
+            order.set(j, moving.substring(6));
+            saveList("lights_order", order);
+            render(moving);
+            return;
+        }
+        List<String> l = listOf(moving);
+        if (l == null) return;
+        int i = l.indexOf(moving), j = i + dir;
+        while (j >= 0 && j < l.size() && (app(l.get(j)) == null || hidden.contains(l.get(j)))) j += dir; // skip unseen ones
+        if (j < 0 || j >= l.size()) return;
+        l.set(i, l.get(j));
+        l.set(j, moving);
+        saveList("favs", favs);
+        saveCats();
+        render(keyOf(moving));
+    }
+
+    // ---- rendering --------------------------------------------------------------------------------------------
+
+    private void render(String focus) {
+        root.removeAllViews();
+        appTiles.clear();
+        allCount = null;
+        lightTiles.clear();
+        rows.clear();
+        nowTitle = nowSub = null;
+        applyBackground();
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, 0, 0, dp(40));
+        nowShown = nowVisible();
+        spaced = false;
+        for (String r : rowOrder()) {
+            if (r.startsWith("cat:")) {
+                List<String> pkgs = cats.get(r.substring(4));
+                View v = pkgs == null ? null : tilesRow(pkgs, "cat", null);
+                if (v != null) section(body, r.substring(4), v); // null: all of its apps are hidden or gone
+            } else if (r.equals("now playing")) {
+                if (nowShown) section(body, r, nowRow());
+            } else if (!shown(r)) continue;
+            else if (r.equals("lights")) section(body, r, lightsRow());
+            else if (r.equals("favourites")) section(body, r, favsRow());
+            else if (r.equals("apps")) section(body, r, appsGrid());
+            else if (r.equals("inputs") && !inputs.isEmpty()) section(body, r, inputsRow());
+        }
+
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(topBar());
+
+        scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroll.setClipToPadding(false);
+        scroll.setFillViewport(true); // lets that spare room exist when the rows are shorter than the screen
+        scroll.setFocusable(false); // with every row hidden it would take the focus away from ⚙
+        scroll.addView(body);
+        content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        noClip(body); // a zoomed tile may draw a few px past its row; the scroll views still clip
+        overlay = new FrameLayout(this);
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        built = true;
+
+        if (adjusting != null) { // the tile being dimmed was just rebuilt
+            adjusting = lightTiles.get(adjusting.id);
+            if (adjusting != null) {
+                adjusting.update();
+                restyle(adjusting.v);
+            }
+        }
+        updateClock();
+        updateHaInfo();
+        updateStatus();
+        updateNow();
+        loadArt();
+        View v = focus == null ? null : findTile(focus);
+        if (v == null) v = defaultTile();
+        if (v != null) v.requestFocus();
+        onFocusMoved(v);
+    }
+
+    /** Where focus starts: the first favourite or app; if their rows are hidden, the first tile there is, or ⚙. */
+    private View defaultTile() {
+        View v = findTile(defaultKey());
+        if (v == null && scroll != null) v = firstTile(scroll);
+        return v != null ? v : findTile("settings");
+    }
+
+    private static View firstTile(View v) {
+        if (v.getTag() instanceof Tile) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = firstTile(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** Left: the logo and row markers (if wanted), then temperatures and weather. Middle: date and time. Right: HA state, ⚙. */
+    private View topBar() {
+        FrameLayout bar = new FrameLayout(this);
+        bar.setPadding(dp(SIDE), dp(12), dp(SIDE), dp(4));
+        LinearLayout left = new LinearLayout(this), right = new LinearLayout(this);
+        left.setGravity(Gravity.CENTER_VERTICAL);
+        right.setGravity(Gravity.CENTER_VERTICAL);
+
+        markers.clear();
+        if (showMarkers) {
+            ImageView logo = new ImageView(this); // the ksar wall, in the theme's accent
+            logo.setImageResource(R.drawable.mark);
+            logo.setColorFilter(theme.accent);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(20), dp(20));
+            lp.rightMargin = dp(10);
+            left.addView(logo, lp);
+            for (int i = 0; i < rows.size(); i++) {
+                TextView m = text(String.valueOf(i + 1), 13, theme.muted);
+                m.setPadding(dp(5), 0, dp(5), 0);
+                markers.add(m);
+                left.addView(m);
+            }
+        }
+        statusTv = text("", 12, theme.fg);
+        statusTv.setSingleLine(true);
+        statusTv.setEllipsize(TextUtils.TruncateAt.END);
+        statusTv.setMaxWidth(dp(showMarkers ? 250 : 340)); // stays clear of the clock in the middle
+        statusTv.setPadding(dp(showMarkers ? 14 : 0), 0, 0, 0);
+        left.addView(statusTv);
+        clock = text("", 13, theme.fg);
+        haInfo = text("", 12, theme.dimFg);
+        haInfo.setPadding(0, 0, dp(12), 0);
+        right.addView(haInfo);
+        TextView gear = text("⚙", 14, theme.fg);
+        gear.setGravity(Gravity.CENTER);
+        gear.setPadding(dp(8), dp(1), dp(8), dp(1));
+        tile(gear, new Tile("settings", this::settings, this::settings), false);
+        right.addView(gear);
+        bar.addView(left, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        bar.addView(clock, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        bar.addView(right, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+        return bar;
+    }
+
+    /** A section title. It sits on a panel as solid as the tiles are (⚙ › tile background), so it reads on a wallpaper too. */
+    private View heading(String name) {
+        SpannableString sp = new SpannableString("> " + name);
+        sp.setSpan(new ForegroundColorSpan(theme.accent), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView t = text("", 13, theme.dimFg);
+        t.setText(sp);
+        if (tileFill > 0) {
+            t.setBackgroundColor(Theme.alpha(theme.lighterBg, tileFill / 100f));
+            t.setPadding(dp(7), dp(3), dp(7), dp(3));
+        }
+        LinearLayout wrap = new LinearLayout(this); // its left padding is what section() moves when rows are centred
+        wrap.setPadding(dp(SIDE), dp(tileFill > 0 ? 11 : 14), dp(SIDE), dp(tileFill > 0 ? 5 : 6));
+        wrap.addView(t);
+        return wrap;
+    }
+
+    /**
+     * The sections top to bottom: the built-in ones, and your own rows as "cat:<name>". The order arranged on the TV
+     * wins; anything it doesn't mention yet goes after its usual neighbour (your own rows follow favourites).
+     */
+    private List<String> rowOrder() {
+        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "favourites"));
+        for (String c : cats.keySet()) usual.add("cat:" + c);
+        usual.addAll(Arrays.asList("apps", "inputs"));
+        List<String> saved = new ArrayList<>(), out = new ArrayList<>();
+        loadList("rows_order", saved);
+        for (String r : saved) if (usual.contains(r) && !out.contains(r)) out.add(r);
+        for (int i = 0; i < usual.size(); i++) {
+            if (out.contains(usual.get(i))) continue;
+            int after = i == 0 ? -1 : out.indexOf(usual.get(i - 1));
+            out.add(i == 0 ? 0 : after < 0 ? out.size() : after + 1, usual.get(i));
+        }
+        return out;
+    }
+
+    /** ⚙ › row order: OK picks a line up, Up/Down carries it, OK puts it down. */
+    private void orderSheet(int at) {
+        List<String> order = rowOrder(), items = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            String r = order.get(i), name = r.startsWith("cat:") ? r.substring(4) : r;
+            items.add((i == orderGrab ? "↕ " : "") + name + (i == orderGrab ? " · up / down moves it" : ""));
+        }
+        sheet(orderGrab < 0 ? "row order · OK picks a row up" : "row order · OK puts it down", items, at, i -> {
+            orderGrab = orderGrab == i ? -1 : i;
+            orderSheet(i);
+        }, null, () -> {
+            orderGrab = -1;
+            settings();
+        });
+    }
+
+    private void carryRow(int dir) {
+        List<String> order = rowOrder();
+        int j = orderGrab + dir;
+        if (orderGrab < 0 || j < 0 || j >= order.size()) return;
+        order.add(j, order.remove(orderGrab));
+        saveList("rows_order", order);
+        orderGrab = j;
+        render(sheetReturnKey);
+        orderSheet(j);
+    }
+
+    /** A heading and its row. With centred rows the heading starts where the row's first tile does. */
+    private void section(LinearLayout body, String name, View r) {
+        if (pinApps && !spaced && !name.equals("lights") && !name.equals("now playing")) {
+            spaced = true; // the first row of apps: whatever room is left on the screen goes above it
+            body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        View h = heading(name);
+        body.addView(h);
+        body.addView(row(r));
+        if (centred) r.addOnLayoutChangeListener((v, l, t, rr, b, ol, ot, or, ob) -> {
+            View f = firstTile(r);
+            if (f == null && r instanceof ViewGroup && ((ViewGroup) r).getChildCount() > 0) { // an empty row's hint
+                f = ((ViewGroup) r).getChildAt(0);
+                if (f instanceof ViewGroup && ((ViewGroup) f).getChildCount() > 0) f = ((ViewGroup) f).getChildAt(0);
+            }
+            if (f == null) return;
+            int x = 0;
+            for (View p = f; p != r && p != null; p = p.getParent() instanceof View ? (View) p.getParent() : null) x += p.getLeft();
+            final int left = x;
+            if (left != h.getPaddingLeft()) h.post(() -> h.setPadding(left, h.getPaddingTop(), h.getPaddingRight(), h.getPaddingBottom()));
+        });
+    }
+
+    private HorizontalScrollView hrow(LinearLayout inner) {
+        HorizontalScrollView h = new HorizontalScrollView(this);
+        h.setHorizontalScrollBarEnabled(false);
+        h.setFocusable(false); // an empty row (no tiles yet) must not swallow the focus
+        h.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        h.setClipToPadding(false);
+        h.setPadding(dp(SIDE), dp(4), dp(SIDE), dp(4)); // room for the focus zoom
+        inner.setClipToPadding(false);
+        if (centred) h.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { // a row narrower than the screen sits in the middle
+            int tilesW = inner.getWidth() - inner.getPaddingLeft() - dp(GAP); // without the last tile's gap
+            int pad = Math.max(0, (h.getWidth() - h.getPaddingLeft() - h.getPaddingRight() - tilesW) / 2);
+            if (inner.getChildCount() > 0 && pad != inner.getPaddingLeft()) inner.post(() -> inner.setPadding(pad, 0, 0, 0));
+        });
+        h.addView(inner);
+        return h;
+    }
+
+    private View lightsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Map<String, LightTile> made = new HashMap<>();
+        for (String[] d : lightDefs()) made.put(d[0], new LightTile(d[0], d[1], d[2]));
+        for (String id : lightOrder()) {
+            LightTile t = made.get(id);
+            if (t == null) continue;
+            lightTiles.put(id, t);
+            row.addView(t.v, gapParams(-2, -2));
+            t.update();
+        }
+        if (lightTiles.isEmpty()) {
+            TextView t = text(prefs.getString("ha", null) == null
+                    ? "no home assistant yet · push setup.json (see README)"
+                    : "nothing here yet · ⚙ › lights picks what to show", 12, theme.dimFg);
+            t.setPadding(0, dp(6), 0, dp(6));
+            row.addView(t);
+        } else {
+            LinearLayout off = box();
+            off.addView(text("turn all off", 11, theme.dimFg)); // what OK does; below it, how many are on now
+            off.addView(allCount = text("", 14, theme.fg));
+            LinearLayout track = new LinearLayout(this); // the share of them that is on
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            track.setBackgroundColor(Theme.alpha(theme.fg, 0.10f));
+            track.addView(allBar = new View(this), new LinearLayout.LayoutParams(0, -1, 0));
+            track.addView(allRest = new View(this), new LinearLayout.LayoutParams(0, -1, 100));
+            allBar.setBackgroundColor(theme.yellow);
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
+            tp.topMargin = dp(6);
+            off.addView(track, tp);
+            off.setMinimumWidth(dp(110));
+            tile(off, new Tile("alloff", this::allOff, null), true);
+            row.addView(off, gapParams(-2, -2));
+        }
+        return hrow(row);
+    }
+
+    private View favsRow() {
+        return tilesRow(favs, "fav", "long-press OK on an app › add to favourites");
+    }
+
+    /** One horizontal row of app tiles; with nothing to show it's the hint, or null when there's no hint. */
+    private View tilesRow(List<String> pkgs, String kind, String emptyHint) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (String pkg : pkgs) {
+            Apps.App a = app(pkg);
+            if (a == null || hidden.contains(pkg)) continue;
+            row.addView(appTile(a, kind, tileH), gapParams(dp(tileW), dp(tileH)));
+        }
+        if (kind.equals("fav") && favCols > 0 && row.getChildCount() > favCols) { // wrap onto more lines, like the apps
+            List<View> all = new ArrayList<>();
+            for (int i = 0; i < row.getChildCount(); i++) all.add(row.getChildAt(i));
+            row.removeAllViews();
+            return grid(all, favCols);
+        }
+        if (row.getChildCount() == 0) {
+            if (emptyHint == null) return null;
+            TextView t = text(emptyHint, 12, theme.dimFg);
+            t.setPadding(0, dp(6), 0, dp(6));
+            row.addView(t);
+        }
+        return hrow(row);
+    }
+
+    private View appsGrid() {
+        List<View> all = new ArrayList<>();
+        for (Apps.App a : apps)
+            if (listOf(a.pkg) == null && !hidden.contains(a.pkg)) all.add(appTile(a, "app", tileH));
+        return grid(all, cols);
+    }
+
+    /** Tiles in lines of {@code n}. */
+    private View grid(List<View> tiles, int n) {
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(dp(SIDE), dp(2), dp(SIDE), 0);
+        grid.setClipToPadding(false); // or the first column's focus zoom is cut on the left
+        LinearLayout line = null, block = grid;
+        if (centred) { // the lines stay flush with each other; the block as a whole sits in the middle
+            block = new LinearLayout(this);
+            block.setOrientation(LinearLayout.VERTICAL);
+            block.setPadding(dp(GAP), 0, 0, 0);
+            block.setClipToPadding(false); // or the first column's focus zoom is cut
+            grid.setGravity(Gravity.CENTER_HORIZONTAL);
+            grid.addView(block, new LinearLayout.LayoutParams(-2, -2));
+        }
+        for (int i = 0; i < tiles.size(); i++) {
+            if (i % n == 0) {
+                line = new LinearLayout(this);
+                line.setOrientation(LinearLayout.HORIZONTAL);
+                block.addView(line);
+            }
+            LinearLayout.LayoutParams lp = gapParams(dp(tileW), dp(tileH));
+            lp.bottomMargin = dp(GAP);
+            line.addView(tiles.get(i), lp);
+        }
+        return grid;
+    }
+
+    private LinearLayout.LayoutParams gapParams(int w, int h) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+        lp.rightMargin = dp(GAP);
+        return lp;
+    }
+
+    private static void noClip(View v) {
+        if (!(v instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) v;
+        if (!(g instanceof ScrollView)) g.setClipChildren(false); // only the page scroll must clip (under the top bar)
+        for (int i = 0; i < g.getChildCount(); i++) noClip(g.getChildAt(i));
+    }
+
+    /** Registers a focusable row (for the workspace markers) and returns it. */
+    private View row(View v) {
+        rows.add(v);
+        return v;
+    }
+
+    // ---- status line (top bar) --------------------------------------------------------------------------------
+
+    private void updateStatus() {
+        if (statusTv == null) return;
+        JSONArray st = config.optJSONArray("status");
+        StringBuilder sb = new StringBuilder();
+        if (st != null && ha != null && "connected".equals(haStatus)) for (int i = 0; i < st.length(); i++) {
+            JSONObject o = st.optJSONObject(i);
+            String id = o == null ? null : o.optString("id", null);
+            Ha.Ent e = id == null ? null : ha.ents.get(id);
+            if (e == null || !e.available()) continue;
+            String v;
+            if (id.startsWith("weather.")) v = (Double.isNaN(e.temperature) ? "" : num(e.temperature) + "° ") + e.state.replace('-', ' ');
+            else {
+                String u = e.unit.startsWith("°") ? "°" : e.unit.equals("%") ? "%" : e.unit.isEmpty() ? "" : " " + e.unit;
+                v = num(e.state) + u;
+            }
+            if (sb.length() > 0) sb.append("   ");
+            String name = o.optString("name", "");
+            sb.append(name.isEmpty() ? "" : name.toLowerCase(Locale.ROOT) + " ").append(v);
+        }
+        statusTv.setText(sb.toString());
+        statusTv.setTextColor(theme.fg);
+    }
+
+    /** "23.06" -> "23.1", "40.0" -> "40", text stays text. */
+    private static String num(Object x) {
+        try {
+            double d = x instanceof Double ? (Double) x : Double.parseDouble(String.valueOf(x));
+            double r = Math.round(d * 10) / 10.0;
+            if (r == 0) r = 0; // no "-0"
+            return r == Math.rint(r) ? String.valueOf((long) r) : String.valueOf(r);
+        } catch (Exception e) {
+            return String.valueOf(x);
+        }
+    }
+
+    // ---- now playing --------------------------------------------------------------------------------------------
+
+    private final MediaController.Callback mediaCb = new MediaController.Callback() {
+        @Override
+        public void onPlaybackStateChanged(PlaybackState state) {
+            nowChanged();
+        }
+
+        @Override
+        public void onMetadataChanged(MediaMetadata metadata) {
+            nowChanged();
+        }
+
+        @Override
+        public void onSessionDestroyed() {
+            pickSession(null);
+        }
+    };
+    private final MediaSessionManager.OnActiveSessionsChangedListener sessionsCb = this::pickSession;
+
+    private void startMedia() {
+        if (!config.optBoolean("now_playing", true)) return;
+        msm = getSystemService(MediaSessionManager.class);
+        if (msm == null) return;
+        try {
+            ComponentName cn = new ComponentName(this, MediaListener.class);
+            msm.addOnActiveSessionsChangedListener(sessionsCb, cn, ui);
+            mediaAllowed = true;
+            pickSession(msm.getActiveSessions(cn));
+        } catch (SecurityException e) {
+            mediaAllowed = false; // not granted: no row, no cost
+        }
+    }
+
+    private void stopMedia() {
+        if (msm != null) try {
+            msm.removeOnActiveSessionsChangedListener(sessionsCb);
+        } catch (Exception ignored) {
+        }
+        setMedia(null);
+    }
+
+    /** The playing session wins; otherwise a paused one that still has a title. */
+    private void pickSession(List<MediaController> list) {
+        if (list == null) {
+            if (msm == null || !mediaAllowed) return;
+            try {
+                list = msm.getActiveSessions(new ComponentName(this, MediaListener.class));
+            } catch (Exception e) {
+                return;
+            }
+        }
+        MediaController best = null;
+        for (MediaController c : list) {
+            if (c.getPackageName().equals(getPackageName())) continue;
+            PlaybackState ps = c.getPlaybackState();
+            int st = ps == null ? 0 : ps.getState();
+            if (st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING) {
+                best = c;
+                break;
+            }
+            if (best == null && st == PlaybackState.STATE_PAUSED && title(c) != null) best = c;
+        }
+        setMedia(best);
+    }
+
+    private void setMedia(MediaController c) {
+        if (media != null && c != null && media.getSessionToken().equals(c.getSessionToken())) {
+            nowChanged();
+            return;
+        }
+        if (media != null) media.unregisterCallback(mediaCb);
+        media = c;
+        if (media != null) media.registerCallback(mediaCb, ui);
+        nowChanged();
+    }
+
+    private static String title(MediaController c) {
+        MediaMetadata m = c == null ? null : c.getMetadata();
+        CharSequence t = m == null ? null : m.getText(MediaMetadata.METADATA_KEY_TITLE);
+        if (t == null && m != null) t = m.getText(MediaMetadata.METADATA_KEY_DISPLAY_TITLE);
+        return t == null || t.toString().trim().isEmpty() ? null : t.toString().trim();
+    }
+
+    private boolean nowVisible() {
+        if (!shown("now playing") || media == null || title(media) == null) return false;
+        PlaybackState ps = media.getPlaybackState();
+        int st = ps == null ? 0 : ps.getState();
+        return st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_PAUSED || st == PlaybackState.STATE_BUFFERING;
+    }
+
+    /** Row appears/disappears with a re-render (never while a sheet is open); otherwise just the text changes. */
+    private void nowChanged() {
+        if (!built || !started) return;
+        if (nowVisible() != nowShown) {
+            if (!sheetOpen) render(focusKey());
+        } else updateNow();
+    }
+
+    private void updateNow() {
+        if (nowTitle == null || media == null) return;
+        PlaybackState ps = media.getPlaybackState();
+        boolean playing = ps != null && ps.getState() == PlaybackState.STATE_PLAYING;
+        String t = title(media);
+        nowTitle.setText((playing ? "▶ " : "❚❚ ") + (t == null ? "" : t.toLowerCase(Locale.ROOT)));
+        nowTitle.setTextColor(playing ? theme.accent : theme.fg);
+        MediaMetadata m = media.getMetadata();
+        CharSequence who = m == null ? null : m.getText(MediaMetadata.METADATA_KEY_ARTIST);
+        if (who == null && m != null) who = m.getText(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE);
+        Apps.App a = app(media.getPackageName());
+        String src = a == null ? media.getPackageName() : a.label;
+        nowSub.setText(((who == null || who.length() == 0 ? "" : who + " · ") + src).toLowerCase(Locale.ROOT));
+    }
+
+    private View nowRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout b = box();
+        nowTitle = text("", 14, theme.fg);
+        nowTitle.setSingleLine(true);
+        nowTitle.setEllipsize(TextUtils.TruncateAt.END);
+        nowSub = text("", 11, theme.dimFg);
+        nowSub.setSingleLine(true);
+        nowSub.setEllipsize(TextUtils.TruncateAt.END);
+        nowSub.setPadding(0, dp(4), 0, 0);
+        b.addView(nowTitle);
+        b.addView(nowSub);
+        tile(b, new Tile("now", this::openNow, this::playPause), true);
+        row.addView(b, gapParams(dp(Math.max(tileW * 2 + GAP, 280)), -2));
+        return hrow(row);
+    }
+
+    /** OK: back to the app that's playing. */
+    private void openNow() {
+        if (media == null) return;
+        PendingIntent pi = media.getSessionActivity();
+        if (pi != null) try {
+            ActivityOptions o = ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+            pi.send(this, 0, null, null, null, null, o.toBundle());
+            return;
+        } catch (Exception ignored) {
+        }
+        Apps.App a = app(media.getPackageName());
+        if (a != null) launch(a);
+    }
+
+    /** Long-press OK: play / pause. */
+    private void playPause() {
+        if (media == null) return;
+        PlaybackState ps = media.getPlaybackState();
+        if (ps != null && ps.getState() == PlaybackState.STATE_PLAYING) media.getTransportControls().pause();
+        else media.getTransportControls().play();
+    }
+
+    // ---- TV inputs ----------------------------------------------------------------------------------------------
+
+    /** HDMI etc. (pass-through inputs the TV hasn't hidden); config "inputs": false turns the row off. */
+    private boolean refreshInputs() {
+        List<TvInputInfo> now = new ArrayList<>();
+        TvInputManager tim = config.optBoolean("inputs", true) ? getSystemService(TvInputManager.class) : null;
+        if (tim != null) try {
+            for (TvInputInfo i : tim.getTvInputList())
+                if (i.isPassthroughInput() && i.getParentId() == null && !i.isHidden(this)) now.add(i);
+        } catch (Exception ignored) {
+        }
+        now.sort((a, b) -> String.valueOf(a.loadLabel(this)).compareToIgnoreCase(String.valueOf(b.loadLabel(this))));
+        boolean changed = now.size() != inputs.size();
+        for (int i = 0; !changed && i < now.size(); i++) changed = !now.get(i).getId().equals(inputs.get(i).getId());
+        inputs = now;
+        return changed;
+    }
+
+    private View inputsRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        boolean anyIcon = false; // one input with a picture makes its tile taller: the plain ones then match it
+        if (!tiles.equals("text")) for (TvInputInfo i : inputs) anyIcon |= icons.has("input:" + i.getId());
+        for (TvInputInfo i : inputs) {
+            String label = String.valueOf(i.loadLabel(this)).toLowerCase(Locale.ROOT);
+            String name = inputName(i);
+            String id = i.getId();
+            Runnable menu = () -> iconMenu("input:" + id, name);
+            if (icons.has("input:" + id) && !tiles.equals("text")) { // a picture was picked for it: a tile like the apps'
+                AppTile t = new AppTile("input:" + id, name, new Tile("input:" + id, () -> openInput(id), menu), tileH);
+                appTiles.put("input:" + id, t);
+                row.addView(t.v, gapParams(dp(tileW), dp(tileH)));
+                continue;
+            }
+            LinearLayout b = box();
+            b.setMinimumWidth(dp(110));
+            b.addView(text(name.equals(label) ? "input" : label, 11, theme.dimFg));
+            b.addView(text(name, 14, theme.fg));
+            tile(b, new Tile("input:" + id, () -> openInput(id), menu), true);
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(b, gapParams(-2, anyIcon ? dp(tileH) : -2));
+        }
+        return hrow(row);
+    }
+
+    /** Switch source through the TV's own (system) live-TV app; the type matters, and other apps also claim it. */
+    private void openInput(String id) {
+        Intent i = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(TvContract.buildChannelUriForPassthroughInput(id), TvContract.Channels.CONTENT_ITEM_TYPE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(i, 0))
+            if ((ri.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) {
+                i.setClassName(ri.activityInfo.packageName, ri.activityInfo.name);
+                break;
+            }
+        try {
+            startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---- background / wallpaper ----------------------------------------------------------------------------------
+
+    /** Theme colour, or config "wallpaper" (a URL, or a path on HA like /local/ksar/wall.jpg) under a theme-coloured veil. */
+    private void applyBackground() {
+        Drawable bg = new ColorDrawable(theme.bg);
+        if (wall != null) {
+            float dim = wallDim();
+            bg = new LayerDrawable(new Drawable[]{new BitmapDrawable(getResources(), wall),
+                    new ColorDrawable(Theme.alpha(theme.bg, Math.max(0f, Math.min(1f, dim))))});
+        }
+        root.setBackground(bg);
+        getWindow().setBackgroundDrawable(new ColorDrawable(theme.bg));
+    }
+
+    private float wallDim() {
+        try {
+            return Float.parseFloat(prefs.getString("wall_dim", ""));
+        } catch (Exception e) {
+            return (float) config.optDouble("wallpaper_dim", 0.78);
+        }
+    }
+
+    /** ⚙ › wallpaper: "" follows the config, "none" turns it off, "file:<path>" is a picture picked on the TV. */
+    private void loadWallpaper() {
+        String own = prefs.getString("wall", "");
+        boolean file = own.startsWith("file:");
+        String url = own.equals("none") ? "" : file ? own : url(config.optString("wallpaper", ""));
+        if (url.equals(wallKey)) return;
+        wallKey = url;
+        if (url.isEmpty()) {
+            wall = null;
+            if (built) applyBackground();
+            return;
+        }
+        int sw = getResources().getDisplayMetrics().widthPixels, sh = getResources().getDisplayMetrics().heightPixels;
+        File cache = file ? new File(own.substring(5)) : new File(getCacheDir(), "wall-" + Integer.toHexString(url.hashCode()));
+        io.execute(() -> {
+            boolean ok = false;
+            try {
+                File[] old = getCacheDir().listFiles((d, n) -> n.startsWith("wall-") && !n.equals(cache.getName()));
+                if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                if (file && !cache.exists()) return;
+                if (!cache.exists()) {
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(5000);
+                    c.setReadTimeout(15000);
+                    if (c.getResponseCode() != 200) return;
+                    File tmp = new File(cache.getPath() + ".part");
+                    try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[16384];
+                        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    tmp.renameTo(cache);
+                }
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(cache.getPath(), o);
+                o.inSampleSize = 1;
+                while (o.outWidth / (o.inSampleSize * 2) >= sw && o.outHeight / (o.inSampleSize * 2) >= sh) o.inSampleSize *= 2;
+                o.inJustDecodeBounds = false;
+                o.inPreferredConfig = Bitmap.Config.RGB_565;
+                Bitmap src = BitmapFactory.decodeFile(cache.getPath(), o);
+                if (src == null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cache.delete(); // not an image: fetch it again next time
+                    return;
+                }
+                float k = Math.max(sw / (float) src.getWidth(), sh / (float) src.getHeight()); // centre-crop to the screen
+                Bitmap out = Bitmap.createBitmap(sw, sh, Bitmap.Config.RGB_565);
+                android.graphics.Canvas cv = new android.graphics.Canvas(out);
+                cv.translate((sw - src.getWidth() * k) / 2f, (sh - src.getHeight() * k) / 2f);
+                cv.scale(k, k);
+                cv.drawBitmap(src, 0, 0, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+                src.recycle();
+                Bitmap hw = toHardware(out);
+                ok = true;
+                ui.post(() -> {
+                    if (!url.equals(wallKey)) return;
+                    wall = hw;
+                    if (built) applyBackground();
+                });
+            } catch (Throwable ignored) {
+            } finally {
+                if (!ok) ui.post(() -> {
+                    if (url.equals(wallKey)) wallKey = ""; // try again the next time the home screen comes up
+                });
+            }
+        });
+    }
+
+    // ---- tiles ------------------------------------------------------------------------------------------------
+
+    /** Hyprland-style frame: square, thin muted border, accent border when focused (yellow while moving/adjusting). */
+    private void tile(View v, Tile t, boolean filled) {
+        v.setTag(t);
+        v.setFocusable(true);
+        v.setClickable(false);
+        if (filled) { // every tile follows ⚙ › tile background: apps, lights, inputs, now playing
+            t.bare = tileFill == 0;
+            v.setBackgroundColor(Theme.alpha(theme.lighterBg, tileFill / 100f));
+        }
+        v.setForeground(border(t.bare || !borders ? 0 : theme.muted, 1));
+        v.setOnFocusChangeListener((x, has) -> {
+            restyle(x);
+            if (filled) x.animate().scaleX(has ? ZOOM : 1f).scaleY(has ? ZOOM : 1f).setDuration(110).start();
+        });
+    }
+
+    private void restyle(View v) {
+        if (v == null || !(v.getTag() instanceof Tile)) return;
+        Tile t = (Tile) v.getTag();
+        boolean special = (moving != null && t.key.equals(keyOf(moving)))
+                || (adjusting != null && t.key.equals("light:" + adjusting.id));
+        boolean f = v.hasFocus() || v.isFocused();
+        v.setForeground(border(special ? theme.yellow : f ? (borders ? theme.accent : theme.muted) : t.bare || !borders ? 0 : theme.muted, f || special ? 2 : 1));
+    }
+
+    private GradientDrawable border(int color, float widthDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0);
+        g.setStroke(dp(widthDp), color);
+        return g;
+    }
+
+    private LinearLayout box() {
+        LinearLayout b = new LinearLayout(this);
+        b.setOrientation(LinearLayout.VERTICAL);
+        b.setPadding(dp(10), dp(7), dp(10), dp(8));
+        return b;
+    }
+
+    private final class AppTile {
+        final FrameLayout v;
+        final ImageView image;
+        final TextView label;
+        final int h; // dp
+
+        AppTile(String key, String name, Tile t, int h) {
+            this.h = h;
+            v = new FrameLayout(HomeActivity.this);
+            image = new ImageView(HomeActivity.this);
+            image.setScaleType(ImageView.ScaleType.FIT_XY);
+            v.addView(image, new FrameLayout.LayoutParams(-1, -1));
+            boolean textOnly = tiles.equals("text");
+            label = text(name, textOnly ? 12 : 11, theme.fg);
+            label.setGravity(Gravity.CENTER);
+            label.setMaxLines(textOnly ? 2 : 1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setPadding(dp(8), 0, dp(8), textOnly ? 0 : dp(h * 0.1f));
+            v.addView(label, new FrameLayout.LayoutParams(-1, -2, textOnly ? Gravity.CENTER : Gravity.BOTTOM));
+            tile(v, t, true);
+            show(key);
+        }
+
+        void show(String key) {
+            if (tiles.equals("text")) {
+                image.setVisibility(View.GONE);
+                return;
+            }
+            Bitmap b = art.get(key);
+            if (b != null) {
+                image.setScaleType(ImageView.ScaleType.FIT_XY);
+                image.setPadding(0, 0, 0, 0);
+                image.setImageBitmap(b);
+                label.setVisibility(View.GONE);
+                return;
+            }
+            Bitmap i = art.get("i:" + key);
+            if (i != null) {
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                image.setPadding(0, dp(h * 0.12f), 0, dp(h * 0.36f));
+                image.setImageBitmap(i);
+            }
+            label.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private View appTile(Apps.App a, String kind, int h) {
+        AppTile t = new AppTile(a.pkg, a.label.toLowerCase(Locale.ROOT),
+                new Tile(kind + ":" + a.pkg, () -> launch(a), () -> appMenu(a)), h);
+        appTiles.put(a.pkg, t);
+        return t.v;
+    }
+
+    private interface Art {
+        Bitmap[] load() throws Exception;
+    }
+
+    /** Decode missing banners or icons off the UI thread, one by one. The "text" style needs none. */
+    private void loadArt() {
+        if (tiles.equals("text")) return;
+        boolean icons = tiles.equals("icons");
+        String pack = tiles.startsWith("pack:") ? tiles.substring(5) : null;
+        File dir = new File(getCacheDir(), "art");
+        List<Apps.App> all = apps;
+        PackageManager pm = getPackageManager();
+        boolean queued = false;
+        for (Apps.App a : apps) {
+            int w = dp(tileW), h = dp(tileH), icon = dp(tileH * 0.52f);
+            JSONObject o = override(a.pkg);
+            String custom = o == null ? "" : url(o.optString("banner", ""));
+            String own = this.icons.optString(a.pkg, "");
+            queued |= queueArt(a.pkg, () -> {
+                if (!icons) return Apps.art(pm, a, all, dir, w, h, icon, own, custom, pack);
+                Bitmap[] r = own.isEmpty() ? null : Apps.chosen(pm, a.pkg, Apps.base(pm, a.pkg), dir, w, h, icon, own, false);
+                return r != null ? r : new Bitmap[]{null, Apps.iconArt(pm, a, dir, icon)};
+            });
+        }
+        for (TvInputInfo in : inputs) {
+            String key = "input:" + in.getId(), own = this.icons.optString(key, ""), name = inputArt(in.getId());
+            int w = dp(tileW), h = dp(tileH), icon = dp(tileH * 0.52f);
+            if (!own.isEmpty()) queueArt(key, () -> Apps.chosen(pm, name, name + "-0", dir, w, h, icon, own, false));
+        }
+        if (queued && pack != null) io.execute(Apps::forgetPack); // the pack's index is only needed while drawing
+    }
+
+    private boolean queueArt(String key, Art from) {
+        if (!appTiles.containsKey(key) || art.containsKey(key) || art.containsKey("i:" + key) || !loading.add(key)) return false;
+        int gen = artGen;
+        io.execute(() -> {
+            Bitmap b = null, i = null;
+            try {
+                Bitmap[] r = from.load();
+                if (r != null) {
+                    b = toHardware(r[0]);
+                    i = toHardware(r[1]);
+                }
+            } catch (Throwable t) { // out of memory, or the app went away meanwhile: the tile keeps its name
+                b = i = null;
+            }
+            final Bitmap fb = b, fi = i;
+            ui.post(() -> {
+                if (gen != artGen) return; // size or style changed meanwhile
+                loading.remove(key);
+                if (fb != null) art.put(key, fb);
+                else if (fi != null) art.put("i:" + key, fi);
+                AppTile t = appTiles.get(key);
+                if (t != null) t.show(key);
+            });
+        });
+        return true;
+    }
+
+    /** Pixels live only in the GPU buffer, not also in our heap (the GPU needs its copy for drawing anyway). */
+    private static Bitmap toHardware(Bitmap b) {
+        if (b == null) return null;
+        Bitmap h = b.copy(Bitmap.Config.HARDWARE, false);
+        if (h == null) return b;
+        b.recycle();
+        return h;
+    }
+
+    private final class LightTile {
+        final String id, room, name;
+        private long expectAt, flashUntil, askedAt;
+        private int asked; // the brightness last asked for while dimming
+        private String flash;
+        final LinearLayout v;
+        final TextView roomTv, stateTv, nameTv;
+        final View bar, rest;
+
+        LightTile(String id, String room, String name) {
+            this.id = id;
+            this.room = room;
+            this.name = name;
+            v = box();
+            v.setMinimumWidth(dp(150));
+            LinearLayout top = new LinearLayout(HomeActivity.this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            roomTv = text(room.toLowerCase(Locale.ROOT), 11, theme.dimFg);
+            top.addView(roomTv, new LinearLayout.LayoutParams(0, -2, 1));
+            stateTv = text("", 11, theme.dimFg);
+            stateTv.setPadding(dp(10), 0, 0, 0);
+            top.addView(stateTv);
+            v.addView(top, new LinearLayout.LayoutParams(-1, -2));
+            nameTv = text(name.toLowerCase(Locale.ROOT), 14, theme.fg);
+            nameTv.setSingleLine(true);
+            v.addView(nameTv);
+            LinearLayout track = new LinearLayout(HomeActivity.this);
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            track.setBackgroundColor(Theme.alpha(theme.fg, 0.10f));
+            bar = new View(HomeActivity.this);
+            rest = new View(HomeActivity.this);
+            track.addView(bar, new LinearLayout.LayoutParams(0, -1, 0));
+            track.addView(rest, new LinearLayout.LayoutParams(0, -1, 100));
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
+            tp.topMargin = dp(6);
+            v.addView(track, tp);
+            boolean dimmable = "light".equals(domain(id));
+            // long-press: dim it (hold OK once more to move the tile); what can't be dimmed goes straight to moving
+            tile(v, new Tile("light:" + id, () -> act(this), dimmable ? () -> startAdjust(this) : () -> startMove("light:" + id)), true);
+        }
+
+        /** After OK: if HA hasn't reported any change within 6 s, say so on the tile. */
+        void expect() {
+            final long at = System.currentTimeMillis();
+            expectAt = at;
+            ui.postDelayed(() -> {
+                Ha.Ent e = ent(id);
+                if (expectAt == at && e != null && e.changedAt < at) flash("no response");
+            }, 6000);
+        }
+
+        void flash(String msg) {
+            flash = msg;
+            final long until = System.currentTimeMillis() + 4000;
+            flashUntil = until;
+            update();
+            ui.postDelayed(() -> {
+                if (flashUntil == until) {
+                    flash = null;
+                    update();
+                }
+            }, 4000);
+        }
+
+        void update() {
+            Ha.Ent e = ent(id);
+            boolean adj = adjusting == this;
+            String d = domain(id), st;
+            int pct = 0;
+            boolean on = false;
+            if (prefs.getString("token", null) == null) st = "—";
+            else if (e == null) st = "…";
+            else if (!e.available()) st = "offline";
+            else if (SWITCHY.contains(d)) {
+                if (e.on()) {
+                    on = true;
+                    pct = e.pct() < 0 ? 100 : e.pct();
+                    st = e.pct() < 0 ? "on" : e.pct() + "%";
+                } else st = "off";
+            } else if (d.equals("scene") || d.endsWith("button")) st = "run";
+            else if (d.equals("script")) st = (on = e.on()) ? "running" : "run";
+            else if (d.equals("vacuum")) {
+                on = "cleaning".equals(e.state) || "returning".equals(e.state);
+                st = e.state.replace('_', ' ');
+            } else st = e.state + (e.unit.isEmpty() ? "" : " " + e.unit);
+            if (adj && System.currentTimeMillis() - askedAt < 2500) { // show the stop just asked for, not HA's lagging report
+                on = asked > 0;
+                pct = asked;
+            }
+            if (adj) st = "◀ " + (on ? pct + "%" : "off") + " ▶";
+            boolean bad = flash != null && !adj;
+            if (bad) st = flash;
+            stateTv.setText(st);
+            stateTv.setTextColor(bad ? theme.red : adj || on ? theme.yellow : theme.dimFg);
+            nameTv.setTextColor(on ? theme.yellow : theme.fg);
+            v.setAlpha(e != null && !e.available() ? 0.45f : 1f);
+            bar.setBackgroundColor(theme.yellow);
+            if (!SWITCHY.contains(d)) pct = on ? 100 : 0;
+            ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = on ? pct : 0;
+            ((LinearLayout.LayoutParams) rest.getLayoutParams()).weight = on ? 100 - pct : 100;
+            bar.requestLayout();
+        }
+    }
+
+    private void startAdjust(LightTile t) {
+        if (ent(t.id) == null) return;
+        adjusting = t;
+        t.update();
+        restyle(t.v);
+    }
+
+    private void startMove(String what) {
+        moving = what;
+        restyle(findTile(keyOf(what)));
+    }
+
+    private void endModes() {
+        LightTile a = adjusting;
+        String m = moving;
+        adjusting = null;
+        moving = null;
+        if (a != null) {
+            a.update();
+            restyle(a.v);
+        }
+        if (m != null) restyle(findTile(keyOf(m)));
+    }
+
+    // ---- settings sheets --------------------------------------------------------------------------------------
+
+    /** ⚙: sections of "name · value" lines. Sub-menus come back here (Back, or after a pick), so several things can be set in one go. */
+    private void settings() {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        java.util.function.BiConsumer<String, Runnable> add = (name, act) -> {
+            items.add(name);
+            acts.add(act);
+        };
+        add.accept("# look", null);
+        add.accept("theme · " + theme.name, this::themes);
+        add.accept("wallpaper · " + wallName(), this::wallSheet);
+        add.accept("text size · " + FONTS[fontAt()], () -> sheet("text size", Arrays.asList(FONTS), fontAt(), i -> {
+            prefs.edit().putString("font", FONTS[i]).apply();
+            relook();
+        }, null, this::settings));
+        add.accept("app size · " + sizeName(), this::sizes);
+        add.accept("tiles · " + tilesName(tiles), this::tileStyles);
+        add.accept("tile background · " + (tileFill == 0 ? "none" : tileFill + "%"), this::tileFills);
+        add.accept("tile borders · " + (borders ? "always" : "focused only"), () -> {
+            prefs.edit().putString("borders", borders ? "focused" : "always").apply();
+            relook();
+        });
+        add.accept("# home screen", null);
+        add.accept("favourites · " + (favCols == 0 ? "one row" : favCols + " per row"), this::favSizes);
+        add.accept("apps on a short page · " + (pinApps ? "at the bottom" : "under the rows above"), () -> {
+            prefs.edit().putString("pin", pinApps ? "top" : "bottom").apply();
+            relook();
+        });
+        add.accept("row markers · " + (showMarkers ? "shown" : "hidden"), () -> {
+            prefs.edit().putString("markers", showMarkers ? "hidden" : "shown").apply();
+            relook();
+        });
+        add.accept("alignment · " + (centred ? "centre" : "left"), () -> {
+            prefs.edit().putString("align", centred ? "left" : "centre").apply();
+            relook();
+        });
+        add.accept("lights · " + lightDefs().size() + " shown", this::lightsSheet);
+        add.accept("rows · " + (ROWS.length - rowsOff.size()) + " of " + ROWS.length, () -> rowsSheet(0));
+        add.accept("row order", () -> orderSheet(0));
+        add.accept("all apps", () -> allApps(0));
+        add.accept("hidden apps · " + hidden.size(), this::hiddenApps);
+        add.accept("phone apps · " + (phoneApps() ? "shown" : "not shown"), () -> {
+            prefs.edit().putBoolean("phone", !phoneApps()).apply();
+            closeSheet();
+            if (refreshApps()) render("settings");
+            settings();
+        });
+        add.accept("at power-on · " + autoName(prefs.getString("auto", "")), this::autoSheet);
+        add.accept("# system", null);
+        add.accept("reload config", () -> {
+            closeSheet();
+            File[] art = new File(getCacheDir(), "art").listFiles((d, n) -> n.contains("-u")); // downloaded banners
+            File[] walls = getCacheDir().listFiles((d, n) -> n.startsWith("wall-"));
+            io.execute(() -> {
+                for (File[] fs : new File[][]{art, walls})
+                    if (fs != null) for (File f : fs) //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                Apps.retryDownloads();
+            });
+            appsPrint = null;
+            wallKey = "";
+            forceConfig = true; // apply it even if the file itself is unchanged: the images may be new
+            fetchConfig();
+        });
+        add.accept("android settings", () -> {
+            closeSheet();
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+            }
+        });
+        add.accept("about", this::about);
+        if (settingsAt <= 0 || settingsAt >= items.size()) settingsAt = 1;
+        sheet("settings", items, settingsAt, i -> {
+            settingsAt = i;
+            acts.get(i).run();
+        }, null, this::closeSheet);
+    }
+
+    // ---- what the lights row shows ----------------------------------------------------------------------------
+
+    private List<String[]> lightCands = new ArrayList<>(); // {entity, room, name}: the row's own first, then the rest of HA
+    private boolean lightsDirty;
+    private static final String PICKABLE = "'light','switch','fan','input_boolean','scene','script','button','input_button','vacuum'";
+
+    /** ⚙ › lights: asks Home Assistant what there is (one small request), then a tick list. */
+    private void lightsSheet() {
+        String base = prefs.getString("ha", null), token = prefs.getString("token", null);
+        sheet("lights", Arrays.asList("asking home assistant…"), 0, i -> {
+        }, null, this::settings);
+        int seq = sheetSeq;
+        Set<String> never = new HashSet<>();
+        JSONArray nv = config.optJSONArray("never");
+        if (nv != null) for (int i = 0; i < nv.length(); i++) never.add(nv.optString(i));
+        io.execute(() -> {
+            List<String[]> found = new ArrayList<>();
+            boolean ok = false;
+            if (base != null && token != null) try {
+                HttpURLConnection c = (HttpURLConnection) new URL(base + "/api/template").openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(8000);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Authorization", "Bearer " + token);
+                c.setRequestProperty("Content-Type", "application/json");
+                String tpl = "{% for s in states if s.domain in [" + PICKABLE + "] %}{{ s.entity_id }}\t{{ area_name(s.entity_id) or '' }}\t{{ s.name }}\n{% endfor %}";
+                c.getOutputStream().write(json("template", tpl).toString().getBytes(StandardCharsets.UTF_8));
+                if (c.getResponseCode() == 200) {
+                    for (String line : read(c.getInputStream()).split("\n")) {
+                        String[] f = line.split("\t", 3);
+                        if (f.length == 3 && f[0].trim().indexOf('.') > 0 && !never.contains(f[0].trim()))
+                            found.add(new String[]{f[0].trim(), f[1].trim().toLowerCase(Locale.ROOT), f[2].trim().toLowerCase(Locale.ROOT)});
+                    }
+                    ok = true;
+                }
+                c.disconnect();
+            } catch (Exception ignored) {
+            }
+            found.sort((x, y) -> { // by room (the ones without a room last), then by name
+                int r = (x[1].isEmpty() ? "~" : x[1]).compareTo(y[1].isEmpty() ? "~" : y[1]);
+                return r != 0 ? r : x[2].compareTo(y[2]);
+            });
+            boolean reached = ok;
+            ui.post(() -> {
+                if (!sheetOpen || seq != sheetSeq) return;
+                List<String[]> all = new ArrayList<>(lightDefs());
+                Set<String> have = new HashSet<>(lightIds());
+                for (String[] f : found) if (!have.contains(f[0])) all.add(f);
+                lightCands = all;
+                lightPicker(0, reached);
+            });
+        });
+    }
+
+    private void lightPicker(int at, boolean reached) {
+        Set<String> on = new HashSet<>(lightIds());
+        List<String> items = new ArrayList<>();
+        for (String[] c : lightCands)
+            items.add((on.contains(c[0]) ? "[x] " : "[ ] ") + c[2] + " · " + (c[1].isEmpty() ? domain(c[0]) : c[1]));
+        boolean canReset = prefs.contains("lights_own");
+        if (canReset) items.add("back to the config's list");
+        if (items.isEmpty()) items.add("nothing to pick");
+        sheet(reached ? "lights" : "lights (home assistant didn't answer)", items, Math.min(at, items.size() - 1), i -> {
+            if (i >= lightCands.size()) {
+                if (!canReset) return;
+                prefs.edit().remove("lights_own").apply();
+            } else {
+                List<String[]> defs = lightDefs();
+                String[] c = lightCands.get(i);
+                if (!defs.removeIf(d -> d[0].equals(c[0]))) defs.add(c);
+                JSONArray a = new JSONArray();
+                for (String[] d : defs) a.put(json("id", d[0], "room", d[1], "name", d[2]));
+                prefs.edit().putString("lights_own", a.toString()).apply();
+            }
+            lightsDirty = true;
+            render(sheetReturnKey);
+            lightPicker(i, reached);
+        }, null, () -> {
+            if (lightsDirty) { // subscribe to the new set
+                lightsDirty = false;
+                stopHa();
+                startHa();
+            }
+            settings();
+        });
+    }
+
+    // ---- every app on the TV ----------------------------------------------------------------------------------
+
+    /** ⚙ › all apps: everything that can be opened, TV apps and phone apps alike, hidden ones included. */
+    private void allApps(int at) {
+        List<Apps.App> all = Apps.query(getPackageManager(), getPackageName(), true);
+        if (all.isEmpty()) {
+            sheet("all apps", Arrays.asList("no apps"), 0, i -> settings(), null, this::settings);
+            return;
+        }
+        List<String> items = new ArrayList<>();
+        for (Apps.App a : all) {
+            String cat = catOf(a.pkg);
+            String where = hidden.contains(a.pkg) ? "hidden" : favs.contains(a.pkg) ? "favourite" : cat != null ? cat : "";
+            items.add(a.label.toLowerCase(Locale.ROOT) + (where.isEmpty() ? "" : " · " + where));
+        }
+        sheetApps = all;
+        sheet("all apps · " + all.size(), items, Math.min(at, all.size() - 1), i -> oneApp(all.get(i), i), null, this::settings);
+    }
+
+    private void oneApp(Apps.App a, int at) {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        boolean isFav = favs.contains(a.pkg), isHidden = hidden.contains(a.pkg);
+        items.add("open");
+        acts.add(() -> {
+            closeSheet();
+            launch(a);
+        });
+        items.add(isFav ? "remove from favourites" : "add to favourites");
+        acts.add(() -> {
+            if (!isFav && hidden.remove(a.pkg)) saveList("hidden", new ArrayList<>(hidden));
+            place(a.pkg, isFav ? null : favs);
+            render(sheetReturnKey);
+            allApps(at);
+        });
+        items.add(isHidden ? "show on the home screen" : "hide from the home screen");
+        acts.add(() -> {
+            if (isHidden) hidden.remove(a.pkg);
+            else {
+                place(a.pkg, null);
+                hidden.add(a.pkg);
+            }
+            saveList("hidden", new ArrayList<>(hidden));
+            render(sheetReturnKey);
+            allApps(at);
+        });
+        items.add("app info");
+        acts.add(() -> {
+            closeSheet();
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.pkg))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {
+            }
+        });
+        items.add("uninstall…");
+        acts.add(() -> {
+            closeSheet();
+            uninstall(a.pkg);
+        });
+        sheet(a.label.toLowerCase(Locale.ROOT), items, 0, i -> acts.get(i).run(), null, () -> allApps(at));
+    }
+
+    /** Hands over to Android's own "uninstall this app?" question; nothing is removed unless it's confirmed there. */
+    private void uninstall(String pkg) {
+        try {
+            startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int fontAt() {
+        for (int i = 0; i < FONT_SCALES.length; i++) if (FONT_SCALES[i] == fontScale) return i;
+        return 1;
+    }
+
+    private void tileFills() {
+        int[] levels = {100, 85, 70, 55, 40, 25, 10, 0};
+        List<String> names = new ArrayList<>();
+        int at = 0;
+        for (int i = 0; i < levels.length; i++) {
+            names.add(levels[i] == 100 ? "100% · solid" : levels[i] == 0 ? "none · just the icon" : levels[i] + "%");
+            if (Math.abs(levels[i] - tileFill) < Math.abs(levels[at] - tileFill)) at = i;
+        }
+        sheet("tile background", names, at, i -> {
+            prefs.edit().putString("tile_bg", String.valueOf(levels[i])).apply();
+            relook();
+        }, null, this::settings);
+    }
+
+    private void sizes() {
+        List<String> items = new ArrayList<>();
+        for (String z : SIZES) items.add(z + " · " + (z.equals("small") ? 7 : z.equals("large") ? 5 : 6) + " per row");
+        sheet("app size", items, Arrays.asList(SIZES).indexOf(sizeName()), i -> {
+            prefs.edit().putString("size", SIZES[i]).apply();
+            relook();
+        }, null, this::settings);
+    }
+
+    private void favSizes() {
+        List<String> items = new ArrayList<>(Arrays.asList("one row · scrolls sideways"));
+        for (int n = 2; n <= cols; n++) items.add(n + " per row · then a new line");
+        sheet("favourites", items, favCols == 0 ? 0 : favCols - 1, i -> {
+            prefs.edit().putString("fav_cols", String.valueOf(i == 0 ? 0 : i + 1)).apply();
+            relook();
+        }, null, this::settings);
+    }
+
+    private String wallName() {
+        String own = prefs.getString("wall", "");
+        return own.startsWith("file:") ? "your picture" : own.equals("none") || config.optString("wallpaper", "").isEmpty() ? "none" : "from config";
+    }
+
+    private void wallSheet() {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        String own = prefs.getString("wall", "");
+        items.add("pick a picture…");
+        acts.add(() -> {
+            closeSheet();
+            pickImage(8);
+        });
+        if (!config.optString("wallpaper", "").isEmpty() && !own.isEmpty()) {
+            items.add("the one from the config");
+            acts.add(() -> {
+                setWall("");
+                settings();
+            });
+        }
+        if (wall != null || !wallKey.isEmpty()) {
+            items.add("no wallpaper");
+            acts.add(() -> {
+                setWall("none");
+                settings();
+            });
+        }
+        int[] dims = {0, 30, 50, 65, 78, 90};
+        int now = Math.round(wallDim() * 100);
+        items.add("dim · " + now + "%");
+        acts.add(() -> {
+            List<String> levels = new ArrayList<>();
+            int at = 0;
+            for (int i = 0; i < dims.length; i++) {
+                levels.add(dims[i] + "%" + (dims[i] == 0 ? " · the picture as it is" : dims[i] == 78 ? " · default" : ""));
+                if (Math.abs(dims[i] - now) < Math.abs(dims[at] - now)) at = i;
+            }
+            sheet("wallpaper dim", levels, at, i -> {
+                prefs.edit().putString("wall_dim", String.valueOf(dims[i] / 100f)).apply();
+                applyBackground();
+                wallSheet();
+            }, null, this::wallSheet);
+        });
+        sheet("wallpaper", items, 0, i -> acts.get(i).run(), null, this::settings);
+    }
+
+    private void setWall(String v) {
+        String old = prefs.getString("wall", "");
+        if (old.startsWith("file:") && !old.equals(v)) //noinspection ResultOfMethodCallIgnored
+            new File(old.substring(5)).delete();
+        prefs.edit().putString("wall", v).apply();
+        closeSheet();
+        loadWallpaper();
+    }
+
+    private void pickImage(int request) {
+        try {
+            startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE), null), request);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // ---- your own picture on a tile ---------------------------------------------------------------------------
+
+    /** Long-press › change icon: from an installed icon pack, from a file, or back to what it was. */
+    private void iconMenu(String key, String name) {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        PackageManager pm = getPackageManager();
+        for (String pack : Apps.packs(pm)) {
+            String label = pack;
+            try {
+                label = pm.getApplicationLabel(pm.getApplicationInfo(pack, 0)).toString().toLowerCase(Locale.ROOT);
+            } catch (Exception ignored) {
+            }
+            items.add("from " + label + "…");
+            acts.add(() -> packPicker(key, name, pack));
+        }
+        items.add("from a file…");
+        acts.add(() -> {
+            closeSheet();
+            iconFor = key;
+            pickImage(7);
+        });
+        if (icons.has(key)) {
+            items.add("back to default");
+            acts.add(() -> setIcon(key, null));
+        }
+        sheet(name + " · icon", items, 0, i -> acts.get(i).run(), null, this::closeSheet);
+    }
+
+    private void setIcon(String key, String src) {
+        String old = icons.optString(key, "");
+        if (old.startsWith("file:") && !old.equals(src)) //noinspection ResultOfMethodCallIgnored
+            new File(old.substring(5)).delete();
+        try {
+            if (src == null) icons.remove(key);
+            else icons.put(key, src);
+        } catch (Exception ignored) {
+        }
+        prefs.edit().putString("icons", icons.toString()).apply();
+        art.remove(key);
+        art.remove("i:" + key);
+        loading.remove(key);
+        closeSheet();
+        render(sheetReturnKey);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        String key = iconFor;
+        iconFor = null;
+        Uri uri = data == null ? null : data.getData();
+        if (result != RESULT_OK || uri == null) return;
+        if (request == 8) { // the wallpaper: our own copy of the file, as it is
+            File f = new File(getFilesDir(), "wall-" + Long.toHexString(System.currentTimeMillis()));
+            io.execute(() -> {
+                boolean ok = false;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    byte[] buf = new byte[16384];
+                    long total = 0;
+                    for (int n; in != null && (n = in.read(buf)) > 0 && (total += n) <= 64 << 20; ) out.write(buf, 0, n);
+                    ok = total > 0 && total <= 64 << 20;
+                } catch (Exception ignored) {
+                }
+                if (ok) ui.post(() -> setWall("file:" + f.getAbsolutePath()));
+                else //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+            });
+            return;
+        }
+        if (request != 7 || key == null) return;
+        File dir = new File(getFilesDir(), "icons");
+        io.execute(() -> { // keep our own small copy: the file may move, and the permission to read it doesn't last
+            File f = new File(dir, Integer.toHexString(key.hashCode()) + "-" + Long.toHexString(System.currentTimeMillis()) + ".png");
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                for (int n; in != null && (n = in.read(buf)) > 0 && bytes.size() <= 16 << 20; ) bytes.write(buf, 0, n);
+                Bitmap b = bytes.size() > 16 << 20 ? null : Apps.decode(bytes.toByteArray(), 640, 360);
+                if (b == null) return;
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    b.compress(Bitmap.CompressFormat.PNG, 100, out);
+                }
+                ui.post(() -> setIcon(key, "file:" + f.getAbsolutePath()));
+            } catch (Exception | OutOfMemoryError ignored) {
+            }
+        });
+    }
+
+    /** A grid of everything in the icon pack; the ones named like the app come first. */
+    private void packPicker(String key, String name, String pack) {
+        sheet(name + " · icon", Arrays.asList("reading the pack…"), 0, i -> {
+        }, null, this::closeSheet);
+        int seq = sheetSeq;
+        PackageManager pm = getPackageManager();
+        io.execute(() -> {
+            List<String> names = Apps.packIcons(pm, pack, name);
+            ui.post(() -> {
+                if (!sheetOpen || seq != sheetSeq) return; // closed meanwhile
+                if (names.isEmpty()) {
+                    sheet(name + " · icon", Arrays.asList("nothing to pick in this pack"), 0, i -> closeSheet(), null, this::closeSheet);
+                    return;
+                }
+                overlay.removeAllViews();
+                LinearLayout panel = new LinearLayout(this);
+                panel.setOrientation(LinearLayout.VERTICAL);
+                panel.setBackgroundColor(theme.darkBg);
+                panel.setForeground(border(theme.accent, 2));
+                panel.setPadding(dp(4), dp(4), dp(4), dp(8));
+                TextView ht = text("> " + name + " · icon  (" + names.size() + ")", 14, theme.brightFg);
+                ht.setPadding(dp(14), dp(10), dp(14), dp(8));
+                panel.addView(ht);
+                int tw = dp(120), th = dp(68);
+                android.widget.GridView g = new android.widget.GridView(this);
+                g.setNumColumns(5);
+                g.setHorizontalSpacing(dp(8));
+                g.setVerticalSpacing(dp(8));
+                g.setPadding(dp(12), dp(4), dp(12), dp(4));
+                g.setClipToPadding(false);
+                g.setVerticalScrollBarEnabled(false);
+                g.setSelector(border(theme.accent, 2));
+                g.setDrawSelectorOnTop(true);
+                g.setAdapter(new android.widget.BaseAdapter() {
+                    @Override
+                    public int getCount() {
+                        return names.size();
+                    }
+
+                    @Override
+                    public Object getItem(int i) {
+                        return names.get(i);
+                    }
+
+                    @Override
+                    public long getItemId(int i) {
+                        return i;
+                    }
+
+                    @Override
+                    public View getView(int i, View old, ViewGroup parent) {
+                        LinearLayout cell = (LinearLayout) old;
+                        if (cell == null) {
+                            cell = new LinearLayout(HomeActivity.this);
+                            cell.setOrientation(LinearLayout.VERTICAL);
+                            cell.setBackgroundColor(theme.lighterBg);
+                            ImageView iv = new ImageView(HomeActivity.this);
+                            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                            cell.addView(iv, new LinearLayout.LayoutParams(-1, th));
+                            TextView t = text("", 9, theme.dimFg);
+                            t.setSingleLine(true);
+                            t.setEllipsize(TextUtils.TruncateAt.END);
+                            t.setGravity(Gravity.CENTER);
+                            t.setPadding(dp(4), dp(2), dp(4), dp(4));
+                            cell.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                        }
+                        String n = names.get(i);
+                        ImageView iv = (ImageView) cell.getChildAt(0);
+                        ((TextView) cell.getChildAt(1)).setText(n.replace('_', ' '));
+                        iv.setTag(n);
+                        Bitmap have = thumbs.get(n);
+                        iv.setImageBitmap(have);
+                        if (have == null) io.execute(() -> {
+                            if (!n.equals(iv.getTag())) return; // scrolled away before its turn came
+                            Bitmap b = Apps.thumb(pm, pack, n, tw, th);
+                            ui.post(() -> {
+                                if (picker == null || b == null) return;
+                                if (thumbs.size() > 150) thumbs.clear();
+                                thumbs.put(n, b);
+                                if (n.equals(iv.getTag())) iv.setImageBitmap(b);
+                            });
+                        });
+                        return cell;
+                    }
+                });
+                int maxH = Math.min(dp(380), getResources().getDisplayMetrics().heightPixels - dp(120));
+                panel.addView(g, new LinearLayout.LayoutParams(-1, maxH));
+                overlay.addView(panel, new FrameLayout.LayoutParams(dp(5 * 120 + 4 * 8 + 32), -2, Gravity.CENTER));
+                picker = g;
+                pickerPick = i -> setIcon(key, "pack:" + pack + "/" + names.get(i));
+                g.requestFocus();
+                g.setSelection(0);
+            });
+        });
+    }
+
+    private String tilesName(String t) {
+        if (!t.startsWith("pack:")) return t;
+        try {
+            PackageManager pm = getPackageManager();
+            return "pack · " + pm.getApplicationLabel(pm.getApplicationInfo(t.substring(5), 0)).toString().toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return "icons";
+        }
+    }
+
+    /** The built-in tile styles, then one entry per installed icon pack. */
+    private void tileStyles() {
+        List<String> values = new ArrayList<>(Arrays.asList("banners", "icons", "text"));
+        for (String p : Apps.packs(getPackageManager())) values.add("pack:" + p);
+        List<String> items = new ArrayList<>();
+        for (String v : values) items.add(tilesName(v));
+        if (values.size() == 3) items.add("no icon packs installed");
+        sheet("tiles", items, Math.max(0, values.indexOf(tiles)), i -> {
+            if (i < values.size()) prefs.edit().putString("tiles", values.get(i)).apply();
+            relook();
+        }, null, this::settings);
+    }
+
+    private void relook() {
+        closeSheet();
+        applyLook();
+        sweepArt();
+        render(sheetReturnKey);
+        settings();
+    }
+
+    /** Tick rows on and off; the home screen behind the sheet follows. */
+    private void rowsSheet(int at) {
+        List<String> items = new ArrayList<>();
+        for (String r : ROWS) items.add((shown(r) ? "[x] " : "[ ] ") + r);
+        sheet("rows", items, at, i -> {
+            if (!rowsOff.remove(ROWS[i])) rowsOff.add(ROWS[i]);
+            saveList("rows_off", new ArrayList<>(rowsOff));
+            render(sheetReturnKey);
+            rowsSheet(i);
+        }, null, this::settings);
+    }
+
+    private void themes() {
+        List<String> names = Theme.names(this);
+        String saved = prefs.getString("theme", theme.name);
+        int at = Math.max(0, names.indexOf(theme.name));
+        final IntConsumer[] preview = new IntConsumer[1];
+        preview[0] = i -> {
+            if (names.get(i).equals(theme.name)) return;
+            theme = Theme.get(this, names.get(i));
+            render(sheetReturnKey);
+            sheet("theme", names, i, pick -> {
+                prefs.edit().putString("theme", names.get(pick)).apply();
+                settings();
+            }, preview[0], () -> {
+                theme = Theme.get(this, saved);
+                render(sheetReturnKey);
+                settings();
+            });
+        };
+        sheet("theme", names, at, pick -> {
+            prefs.edit().putString("theme", names.get(pick)).apply();
+            settings();
+        }, preview[0], this::settings);
+    }
+
+    private void hiddenApps() {
+        List<String> pkgs = new ArrayList<>(hidden);
+        if (pkgs.isEmpty()) {
+            sheet("hidden apps", Arrays.asList("nothing is hidden"), 0, i -> settings(), null, this::settings);
+            return;
+        }
+        List<String> labels = new ArrayList<>();
+        for (String p : pkgs) {
+            Apps.App a = app(p);
+            labels.add("show " + (a == null ? p : a.label.toLowerCase(Locale.ROOT)));
+        }
+        sheet("hidden apps", labels, 0, i -> {
+            hidden.remove(pkgs.get(i));
+            saveList("hidden", new ArrayList<>(hidden));
+            closeSheet();
+            render(keyOf(pkgs.get(i)));
+        }, null, this::settings);
+    }
+
+    private void about() {
+        List<String> lines = new ArrayList<>();
+        lines.add("ksar, a small and fast android tv launcher");
+        lines.add("theme colours: omarchy (basecamp/omarchy), mit");
+        lines.add("font: jetbrains mono, sil ofl 1.1");
+        lines.add("theme in use: " + theme.name);
+        lines.add("config: " + prefs.getString("ha", "—") + CONFIG_PATH);
+        lines.add("settings backup: Android/data/" + getPackageName() + "/files/settings.json");
+        lines.add("now playing: " + (mediaAllowed ? "on" : "off (needs the notification-listener grant, see README)"));
+        sheet("about", lines, 0, i -> settings(), null, this::settings);
+    }
+
+    /** A centred list panel over the home screen; the rows behind it can't take focus while it is open. */
+    private void sheet(String title, List<String> items, int initial, IntConsumer pick, IntConsumer onFocus, Runnable back) {
+        if (!sheetOpen) sheetReturnKey = focusKey();
+        sheetOpen = true;
+        sheetBack = back;
+        sheetSeq++;
+        picker = null;
+        overlay.removeAllViews();
+        overlay.setBackgroundColor(Theme.alpha(theme.darkerBg, 0.6f));
+        content.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(theme.darkBg);
+        panel.setForeground(border(theme.accent, 2));
+        panel.setPadding(dp(4), dp(4), dp(4), dp(8));
+        SpannableString h = new SpannableString("> " + title);
+        h.setSpan(new ForegroundColorSpan(theme.accent), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        TextView ht = text("", 14, theme.brightFg);
+        ht.setText(h);
+        ht.setPadding(dp(14), dp(10), dp(14), dp(8));
+        panel.addView(ht);
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        View first = null;
+        List<Apps.App> withIcons = sheetApps;
+        sheetApps = null;
+        int seq = sheetSeq, iconPx = dp(tileH * 0.52f);
+        File artDir = new File(getCacheDir(), "art");
+        for (int i = 0; i < items.size(); i++) {
+            final int idx = i;
+            String item = items.get(i);
+            if (item.startsWith("# ")) { // a section heading
+                TextView hd = text(item.substring(2), 10, theme.accent);
+                hd.setPadding(dp(14), dp(i == 0 ? 2 : 12), dp(14), dp(3));
+                list.addView(hd, new LinearLayout.LayoutParams(-1, -2));
+                continue;
+            }
+            int dot = item.indexOf(" · "); // "name · value": the value sits on the right
+            LinearLayout it = new LinearLayout(this);
+            it.setOrientation(LinearLayout.HORIZONTAL);
+            it.setPadding(dp(14), dp(7), dp(14), dp(7));
+            it.setGravity(Gravity.CENTER_VERTICAL);
+            if (withIcons != null && i < withIcons.size()) {
+                ImageView iv = new ImageView(this);
+                LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(22), dp(22));
+                ip.rightMargin = dp(12);
+                it.addView(iv, ip);
+                Apps.App a = withIcons.get(i);
+                io.execute(() -> {
+                    if (seq != sheetSeq) return; // the list is gone already
+                    Bitmap b;
+                    try {
+                        b = Apps.iconArt(getPackageManager(), a, artDir, iconPx); // the same cached icon the tiles use
+                    } catch (Throwable t) {
+                        return;
+                    }
+                    ui.post(() -> {
+                        if (seq == sheetSeq) iv.setImageBitmap(b);
+                    });
+                });
+            }
+            TextView name = text(dot < 0 ? item : item.substring(0, dot), 13, theme.fg);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            it.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView value = dot < 0 ? null : text(item.substring(dot + 3), 13, theme.dimFg);
+            if (value != null) {
+                value.setSingleLine(true);
+                value.setEllipsize(TextUtils.TruncateAt.END);
+                value.setMaxWidth(dp(230));
+                value.setPadding(dp(12), 0, 0, 0);
+                it.addView(value);
+            }
+            it.setTag(new Tile("sheet:" + i, () -> pick.accept(idx), null));
+            it.setFocusable(true);
+            it.setOnFocusChangeListener((x, has) -> {
+                x.setBackgroundColor(has ? theme.selection : 0);
+                name.setTextColor(has ? theme.brightFg : theme.fg);
+                if (value != null) value.setTextColor(has ? theme.fg : theme.dimFg);
+                if (has && onFocus != null) onFocus.accept(idx);
+            });
+            list.addView(it, new LinearLayout.LayoutParams(-1, -2));
+            if (i == initial) first = it;
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.addView(list);
+        int maxH = Math.min(dp(380), getResources().getDisplayMetrics().heightPixels - dp(120));
+        panel.addView(sv, new LinearLayout.LayoutParams(-1, -2));
+        sv.getLayoutParams().height = items.size() > 10 ? maxH : -2;
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(420), -2, Gravity.CENTER);
+        overlay.addView(panel, lp);
+        for (int i = 0; first == null && i < list.getChildCount(); i++) if (list.getChildAt(i).isFocusable()) first = list.getChildAt(i);
+        if (first != null) first.requestFocus();
+    }
+
+    private void closeSheet() {
+        if (!sheetOpen) return;
+        sheetOpen = false;
+        sheetBack = null;
+        sheetSeq++;
+        orderGrab = -1;
+        picker = null;
+        pickerPick = null;
+        thumbs.clear();
+        overlay.removeAllViews();
+        overlay.setBackgroundColor(0);
+        content.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        if (nowShown != nowVisible()) {
+            render(sheetReturnKey);
+            return;
+        }
+        View v = findTile(sheetReturnKey);
+        if (v == null) v = defaultTile();
+        if (v != null) v.requestFocus();
+    }
+
+    /** Closes any open sheet the way Back would, so a theme that was only being previewed is put back. */
+    private void dismissSheet() {
+        if (!sheetOpen) return;
+        Runnable back = sheetBack;
+        if (back != null) back.run();
+        closeSheet();
+    }
+
+    // ---- keys -------------------------------------------------------------------------------------------------
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        boolean first = down && e.getRepeatCount() == 0;
+        boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
+        if (picker != null && k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_ESCAPE) { // the pack browser: a plain grid
+            if (!ok) return super.dispatchKeyEvent(e);
+            if (first) centerDown = true;
+            else if (!down && centerDown) {
+                centerDown = false;
+                int at = picker.getSelectedItemPosition();
+                if (at >= 0 && pickerPick != null) pickerPick.accept(at);
+            }
+            return true;
+        }
+
+        if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A) {
+            if (first) {
+                centerDown = true;
+                longFired = false;
+                swallow = adjusting != null || moving != null;
+                heldLight = adjusting;
+                if (swallow) endModes();
+            } else if (down) {
+                if (centerDown && !longFired && heldLight != null) { // held again while dimming: move the tile instead
+                    longFired = true;
+                    startMove("light:" + heldLight.id);
+                    heldLight = null;
+                }
+                if (centerDown && !longFired && !swallow) {
+                    longFired = true;
+                    Tile t = focusedTile();
+                    if (t != null && t.hold != null) t.hold.run();
+                }
+            } else {
+                if (centerDown && !longFired && !swallow) {
+                    Tile t = focusedTile();
+                    if (t != null && t.click != null) t.click.run();
+                }
+                centerDown = false;
+            }
+            return true;
+        }
+        if (k == KeyEvent.KEYCODE_MENU) { // the options key, where a remote has one, opens the same menu as long-press
+            if (first && adjusting == null && moving == null) {
+                Tile t = focusedTile();
+                if (t != null && t.hold != null && !sheetOpen) t.hold.run();
+            }
+            return true;
+        }
+        if (k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_ESCAPE) {
+            if (first) {
+                if (adjusting != null || moving != null) endModes();
+                else if (sheetOpen && sheetBack != null) sheetBack.run();
+            }
+            return true; // Back never leaves Home
+        }
+        boolean lr = k == KeyEvent.KEYCODE_DPAD_LEFT || k == KeyEvent.KEYCODE_DPAD_RIGHT;
+        boolean ud = k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (adjusting != null && (lr || ud)) {
+            if (down && lr && e.getRepeatCount() % 3 == 0) step(adjusting, k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+            if (first && ud) endModes();
+            return true;
+        }
+        if (sheetOpen && orderGrab >= 0 && (lr || ud)) { // carrying a row in ⚙ › row order
+            if (down && ud) carryRow(k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1);
+            return true;
+        }
+        if (moving != null && (lr || ud)) {
+            if (first && lr) moveTile(k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+            if (first && ud) endModes();
+            return true;
+        }
+        if (first && (lr || ud) && focusedTile() == null) { // focus got lost somehow: any arrow brings it back
+            View v = defaultTile();
+            if (v != null) v.requestFocus();
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    private Tile focusedTile() {
+        View v = getCurrentFocus();
+        while (v != null) {
+            if (v.getTag() instanceof Tile) return (Tile) v.getTag();
+            ViewParent p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+        return null;
+    }
+
+    private String focusKey() {
+        Tile t = focusedTile();
+        return t == null || t.key.startsWith("sheet:") ? sheetReturnKey : t.key;
+    }
+
+    private String defaultKey() {
+        for (String p : favs) if (app(p) != null && !hidden.contains(p)) return "fav:" + p;
+        for (Apps.App a : apps) if (!hidden.contains(a.pkg)) return "app:" + a.pkg;
+        return lightTiles.isEmpty() ? "settings" : "light:" + lightTiles.keySet().iterator().next();
+    }
+
+    private View findTile(String key) {
+        return key == null || content == null ? null : find(content, key);
+    }
+
+    private static View find(View v, String key) {
+        if (v.getTag() instanceof Tile && key.equals(((Tile) v.getTag()).key)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = find(g.getChildAt(i), key);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    /** Waybar-style workspace markers follow the focused row; the top row also scrolls the page back to the top. */
+    private void onFocusMoved(View v) {
+        int row = -1;
+        for (int i = 0; i < rows.size(); i++) if (within(v, rows.get(i))) row = i;
+        for (int i = 0; i < markers.size(); i++) markers.get(i).setTextColor(i == row ? theme.accent : theme.muted);
+        if (row == 0 && scroll != null) scroll.smoothScrollTo(0, 0);
+        keepMargin(v);
+    }
+
+    /** A horizontal row only scrolls a focused tile just into view; keep the side margin around it too. */
+    private void keepMargin(View v) {
+        if (v == null) return;
+        View c = v;
+        ViewParent p = v.getParent();
+        while (p instanceof View && !(p instanceof HorizontalScrollView)) {
+            c = (View) p;
+            p = p.getParent();
+        }
+        if (!(p instanceof HorizontalScrollView)) return;
+        HorizontalScrollView h = (HorizontalScrollView) p;
+        int left = v.getLeft(), right = v.getRight();
+        for (View x = (View) v.getParent(); x != c && x != null; x = (View) x.getParent()) {
+            left += x.getLeft();
+            right += x.getLeft();
+        }
+        int m = dp(SIDE), x = h.getScrollX(), w = h.getWidth();
+        // child coordinates start after the row's left padding
+        left += h.getPaddingLeft();
+        right += h.getPaddingLeft();
+        if (right + m > x + w) h.smoothScrollTo(right + m - w, 0);
+        else if (left - m < x) h.smoothScrollTo(Math.max(0, left - m), 0);
+    }
+
+    private static boolean within(View v, View parent) {
+        while (v != null && parent != null) {
+            if (v == parent) return true;
+            ViewParent p = v.getParent();
+            v = p instanceof View ? (View) p : null;
+        }
+        return false;
+    }
+
+    // ---- clock ------------------------------------------------------------------------------------------------
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            updateClock();
+            ui.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000 + 50);
+        }
+    };
+
+    private void updateClock() {
+        if (clock == null) return;
+        Date d = new Date();
+        String date = new SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(d);
+        String time = new SimpleDateFormat(DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm a", Locale.getDefault()).format(d);
+        clock.setText((date + "   " + time).toLowerCase(Locale.getDefault()));
+    }
+
+    // ---- helpers ----------------------------------------------------------------------------------------------
+
+    private TextView text(String s, float sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * fontScale);
+        t.setTextColor(color);
+        t.setTypeface(mono);
+        t.setIncludeFontPadding(false);
+        return t;
+    }
+
+    private int dp(float v) {
+        return Math.round(v * density);
+    }
+
+    private Typeface font(String asset, Typeface fallback) {
+        try {
+            return Typeface.createFromAsset(getAssets(), asset);
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private void loadList(String key, List<String> into) {
+        into.clear();
+        try {
+            JSONArray a = new JSONArray(prefs.getString(key, "[]"));
+            for (int i = 0; i < a.length(); i++) into.add(a.getString(i));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveList(String key, List<String> list) {
+        prefs.edit().putString(key, new JSONArray(list).toString()).apply();
+    }
+
+    private static JSONObject json(Object... kv) {
+        JSONObject o = new JSONObject();
+        try {
+            for (int i = 0; i + 1 < kv.length; i += 2) o.put((String) kv[i], kv[i + 1]);
+        } catch (Exception ignored) {
+        }
+        return o;
+    }
+
+    private static String read(InputStream in) throws java.io.IOException {
+        try (InputStream s = in) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = s.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toString(StandardCharsets.UTF_8.name());
+        }
+    }
+}

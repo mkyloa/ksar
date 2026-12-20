@@ -1,0 +1,76 @@
+{
+  "theme": "gruvbox",
+  "app_size": "medium",
+  "favourites_per_row": 0,
+  "never": [],
+  "tile_borders": "always",
+  "text_size": "normal",
+  "markers": true,
+  "pin_apps": false,
+  "align": "left",
+  "tile_background": 100,
+  "tiles": "banners",
+  "phone_apps": false,
+  "categories": [
+    "anime",
+    "work"
+  ],
+  "apps": {
+    "org.jellyfin.androidtv": {
+      "name": "films",
+      "banner": "/local/ksar/films.png"
+    }
+  },
+  "favorites": [
+    "org.jellyfin.androidtv",
+    "com.google.android.youtube.tv",
+    "com.netflix.ninja",
+    "com.spotify.tv.android"
+  ],
+  "rooms": [
+    {
+      "name": "living room",
+      "lights": [
+        {
+          "id": "light.living_room_ceiling",
+          "name": "ceiling"
+        },
+        {
+          "id": "light.floor_lamp",
+          "name": "floor lamp"
+        },
+        {
+          "id": "switch.tv_backlight",
+          "name": "backlight"
+        },
+        {
+          "id": "scene.movie_night",
+          "name": "movie"
+        }
+      ]
+    },
+    {
+      "name": "home",
+      "lights": [
+        {
+          "id": "vacuum.robot",
+          "name": "vacuum"
+        }
+      ]
+    }
+  ],
+  "status": [
+    {
+      "id": "sensor.living_room_temperature",
+      "name": "inside"
+    },
+    {
+      "id": "weather.forecast_home",
+      "name": "out"
+    }
+  ],
+  "inputs": true,
+  "now_playing": true,
+  "wallpaper": "",
+  "wallpaper_dim": 0.78
+}
