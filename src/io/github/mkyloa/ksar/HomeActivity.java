@@ -113,6 +113,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private android.net.ConnectivityManager.NetworkCallback netCb;
     private final List<View> rows = new ArrayList<>();       // focusable rows top to bottom; the markers follow them
     private final List<TextView> markers = new ArrayList<>();
+    private final List<String> rowNames = new ArrayList<>();    // the section each of {@link #rows} belongs to
+    private final Map<String, String> lastInRow = new HashMap<>(); // section -> the tile focused there last
     private boolean built, started;
 
     // apps
@@ -1203,6 +1205,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         lightTiles.clear();
         stillViews.clear();
         rows.clear();
+        rowNames.clear();
         nowTitle = nowSub = null;
         redrawPending = false;
         applyBackground();
@@ -1407,6 +1410,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         View h = heading(name);
         body.addView(h);
         body.addView(row(r));
+        rowNames.add(name);
         if (centred) r.addOnLayoutChangeListener((v, l, t, rr, b, ol, ot, or, ob) -> {
             View f = firstTile(r);
             if (f == null && r instanceof ViewGroup && ((ViewGroup) r).getChildCount() > 0) { // an empty row's hint
@@ -3416,6 +3420,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
             if (first && ud) endModes();
             return true;
         }
+        if (ud && !sheetOpen && down) { // into another row: back to the tile you had there, not the nearest one
+            View to = rowReturn(k == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP : View.FOCUS_DOWN);
+            if (to != null) {
+                to.requestFocus();
+                return true;
+            }
+        }
         if (first && (lr || ud) && focusedTile() == null) { // focus got lost somehow: any arrow brings it back
             View v = defaultTile();
             if (v != null) v.requestFocus();
@@ -3461,10 +3472,31 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return null;
     }
 
+    private int rowOf(View v) {
+        for (int i = 0; i < rows.size(); i++) if (within(v, rows.get(i))) return i;
+        return -1;
+    }
+
+    /**
+     * Where Up/Down should land: Android's own pick, unless that's in another row where a different tile was focused
+     * last time. Into a grid, or with nothing remembered, Android's pick stands (null).
+     */
+    private View rowReturn(int dir) {
+        View cur = getCurrentFocus();
+        if (cur == null || root == null) return null;
+        View next = android.view.FocusFinder.getInstance().findNextFocus(root, cur, dir);
+        int from = rowOf(cur), to = next == null ? -1 : rowOf(next);
+        // only single-line rows: arriving in the apps grid from above, its top line is where you'd look
+        if (to < 0 || to == from || to >= rowNames.size() || !(rows.get(to) instanceof HorizontalScrollView)) return null;
+        View back = findTile(lastInRow.get(rowNames.get(to)));
+        return back != null && back != next && within(back, rows.get(to)) && back.isShown() ? back : null;
+    }
+
     /** Waybar-style workspace markers follow the focused row; the top row also scrolls the page back to the top. */
     private void onFocusMoved(View v) {
-        int row = -1;
-        for (int i = 0; i < rows.size(); i++) if (within(v, rows.get(i))) row = i;
+        int row = rowOf(v);
+        if (row >= 0 && row < rowNames.size() && v != null && v.getTag() instanceof Tile)
+            lastInRow.put(rowNames.get(row), ((Tile) v.getTag()).key);
         for (int i = 0; i < markers.size(); i++) markers.get(i).setTextColor(i == row ? theme.accent : theme.muted);
         if (row == 0 && scroll != null) scroll.smoothScrollTo(0, 0);
         keepMargin(v);
