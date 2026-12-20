@@ -9,6 +9,10 @@
     <!-- To ask Android to uninstall an app (⚙ › all apps); Android still shows its own confirmation. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
+    <!-- "recent" row: which apps were used lately. Off until granted over adb (see README); without it the row lists
+         the apps opened from ksar itself. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+
     <!-- See every TV app (launcher rows) without QUERY_ALL_PACKAGES. -->
     <queries>
         <intent>
@@ -18,6 +22,11 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Other launchers, kept out of the "recent" row. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
         </intent>
         <!-- The TV's live-TV app, for switching to an HDMI input. -->
         <intent>

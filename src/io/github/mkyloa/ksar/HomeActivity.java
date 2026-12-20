@@ -79,7 +79,7 @@ import java.util.function.IntConsumer;
  */
 public class HomeActivity extends Activity implements Ha.Listener {
     private static final int GAP = 10, SIDE = 40; // dp
-    private static final String[] ROWS = {"now playing", "lights", "continue watching", "favourites", "apps", "inputs"};
+    private static final String[] ROWS = {"now playing", "lights", "continue watching", "favourites", "recent", "apps", "inputs"};
     private static final String[] SIZES = {"small", "medium", "large"};
     private static final String CONFIG_PATH = "/local/ksar/config.json";
     private static final float ZOOM = 1.04f; // focused tile
@@ -118,6 +118,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private String appsPrint = "";
     private final Map<String, Bitmap> art = new HashMap<>();      // pkg -> banner, "i:"+pkg -> icon
     private final Map<String, AppTile> appTiles = new HashMap<>();
+    private final List<AppTile> twinTiles = new ArrayList<>(); // the same app a second time (recent + favourites)
     private int cols = 6, tileW = 135, tileH = 76;  // dp; the "app size" setting
     private String tiles = "banners";               // banners | icons | text | pack:<icon pack package>
     private int favCols;                            // favourites wrap after this many (0 = one row that scrolls sideways)
@@ -180,6 +181,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private int artGen;                             // bumps when the cached art no longer fits (size or style changed)
     private final Set<String> loading = new HashSet<>();
     private final List<String> favs = new ArrayList<>();
+    private List<String> recent = new ArrayList<>();    // the "recent" row, most recent first
+    private boolean usageAllowed;                       // Android's usage stats were granted (else: ksar's own launches)
     private final Set<String> hidden = new LinkedHashSet<>();
     private final Map<String, List<String>> cats = new LinkedHashMap<>(); // the user's own rows: name -> apps, in order
     private static final String[] CAT_NAMES = {"streaming", "music", "games", "tools", "kids", "tv"};
@@ -281,7 +284,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         started = true;
         importSetup();
         if (importRestore()) built = false;
-        boolean appsChanged = refreshApps() | refreshInputs();
+        boolean appsChanged = refreshApps() | refreshInputs() | refreshRecent();
         startMedia();
         if (!built || appsChanged || watchDirty) render(built ? focusKey() : null);
         ui.post(tick);
@@ -328,6 +331,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             root.removeAllViews();
             art.clear();
             appTiles.clear();
+            twinTiles.clear();
             lightTiles.clear();
             loading.clear();
             stills.clear();
@@ -959,8 +963,58 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void launch(Apps.App a) {
         try {
             startActivity(Apps.launchIntent(getPackageManager(), a));
+            remember(a.pkg);
         } catch (Exception ignored) {
         }
+    }
+
+    /** ksar's own list of what it opened, for the "recent" row when Android's usage stats aren't granted. */
+    private void remember(String pkg) {
+        List<String> l = new ArrayList<>();
+        loadList("launched", l);
+        l.remove(pkg);
+        l.add(0, pkg);
+        while (l.size() > 20) l.remove(l.size() - 1);
+        saveList("launched", l);
+    }
+
+    /**
+     * The apps used most recently, newest first, as many as fit on one line: from Android's usage stats when ksar
+     * may read them, otherwise the ones opened from ksar. Never ksar or another launcher, nor hidden apps.
+     * @return true when the row changed
+     */
+    private boolean refreshRecent() {
+        List<String> order = new ArrayList<>();
+        android.app.AppOpsManager ops = getSystemService(android.app.AppOpsManager.class);
+        usageAllowed = ops != null && ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(), getPackageName()) == android.app.AppOpsManager.MODE_ALLOWED;
+        if (usageAllowed) try {
+            long now = System.currentTimeMillis();
+            List<android.app.usage.UsageStats> st = getSystemService(android.app.usage.UsageStatsManager.class)
+                    .queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_BEST, now - 14L * 86_400_000, now);
+            Map<String, Long> last = new HashMap<>();
+            if (st != null) for (android.app.usage.UsageStats u : st) {
+                long t = Math.max(u.getLastTimeVisible(), u.getLastTimeUsed());
+                if (u.getTotalTimeVisible() > 0 && t > last.getOrDefault(u.getPackageName(), 0L)) last.put(u.getPackageName(), t);
+            }
+            order.addAll(last.keySet());
+            order.sort((a, b) -> Long.compare(last.get(b), last.get(a)));
+        } catch (Exception e) {
+            usageAllowed = false;
+        }
+        if (!usageAllowed) loadList("launched", order);
+        Set<String> homes = new HashSet<>();
+        for (android.content.pm.ResolveInfo ri : getPackageManager().queryIntentActivities(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)) homes.add(ri.activityInfo.packageName);
+        List<String> out = new ArrayList<>();
+        for (String p : order) {
+            if (out.size() >= cols) break;
+            if (p.equals(getPackageName()) || homes.contains(p) || hidden.contains(p) || app(p) == null) continue;
+            out.add(p);
+        }
+        if (out.equals(recent)) return false;
+        recent = out;
+        return true;
     }
 
     /** The ordered list (favourites or one of the user's rows) this app sits in, or null when it's in "apps". */
@@ -1120,6 +1174,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void render(String focus) {
         root.removeAllViews();
         appTiles.clear();
+        twinTiles.clear();
         allCount = null;
         lightTiles.clear();
         stillViews.clear();
@@ -1146,6 +1201,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 if (!watching.isEmpty() || !watchNote.isEmpty()) section(body, r, watchRow());
             }
             else if (r.equals("favourites")) section(body, r, favsRow());
+            else if (r.equals("recent")) {
+                View v = tilesRow(recent, "recent", null);
+                if (v != null) section(body, r, v);
+            }
             else if (r.equals("apps")) section(body, r, appsGrid());
             else if (r.equals("inputs") && !inputs.isEmpty()) section(body, r, inputsRow());
         }
@@ -1270,7 +1329,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
      * wins; anything it doesn't mention yet goes after its usual neighbour (your own rows follow favourites).
      */
     private List<String> rowOrder() {
-        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "continue watching", "favourites"));
+        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "continue watching", "favourites", "recent"));
         for (String c : cats.keySet()) usual.add("cat:" + c);
         usual.addAll(Arrays.asList("apps", "inputs"));
         List<String> saved = new ArrayList<>(), out = new ArrayList<>();
@@ -2131,12 +2190,14 @@ public class HomeActivity extends Activity implements Ha.Listener {
     }
 
     private final class AppTile {
+        final String key;
         final FrameLayout v;
         final ImageView image;
         final TextView label;
         final int h; // dp
 
         AppTile(String key, String name, Tile t, int h) {
+            this.key = key;
             this.h = h;
             v = new FrameLayout(HomeActivity.this);
             image = new ImageView(HomeActivity.this);
@@ -2179,7 +2240,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private View appTile(Apps.App a, String kind, int h) {
         AppTile t = new AppTile(a.pkg, a.label.toLowerCase(Locale.ROOT),
                 new Tile(kind + ":" + a.pkg, () -> launch(a), () -> appMenu(a)), h);
-        appTiles.put(a.pkg, t);
+        AppTile prev = appTiles.put(a.pkg, t);
+        if (prev != null) twinTiles.add(prev);
         return t.v;
     }
 
@@ -2237,6 +2299,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 else if (fi != null) art.put("i:" + key, fi);
                 AppTile t = appTiles.get(key);
                 if (t != null) t.show(key);
+                for (AppTile tw : twinTiles) if (tw.key.equals(key)) tw.show(key);
             });
         });
         return true;
@@ -3034,6 +3097,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         lines.add("config: " + prefs.getString("ha", "—") + CONFIG_PATH);
         lines.add("settings backup: Android/data/" + getPackageName() + "/files/settings.json");
         lines.add("now playing: " + (mediaAllowed ? "on" : "off (needs the notification-listener grant, see README)"));
+        lines.add("recent: " + (usageAllowed ? "android's usage stats" : "apps opened from ksar (usage-stats grant: see README)"));
         sheet("about", lines, 0, i -> settings(), null, this::settings);
     }
 
