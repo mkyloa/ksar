@@ -819,26 +819,75 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 boolean busy = e != null && ("cleaning".equals(e.state) || "returning".equals(e.state));
                 ha.call("vacuum", busy ? "return_to_base" : "start", json("entity_id", id), id);
                 break;
-            default:
+            case "climate": // off and back on (to the mode it had)
+                ha.call("climate", e != null && !"off".equals(e.state) ? "turn_off" : "turn_on", json("entity_id", id), id);
+                break;
+            case "media_player":
+                boolean asleep = e == null || "off".equals(e.state) || "standby".equals(e.state);
+                ha.call("media_player", asleep ? "turn_on" : "media_play_pause", json("entity_id", id), id);
+                break;
+            default: // light, switch, fan, input_boolean, cover (open / close)
                 ha.call(d, "toggle", json("entity_id", id), id);
         }
         t.expect();
     }
 
-    /** Brightness one stop up or down: off, 1%, 5%, 10% … 100%. */
+    /** Tiles with something to set with left/right after a long press: brightness, target, position, volume. */
+    private static boolean adjustable(String id) {
+        String d = domain(id);
+        return d.equals("light") || d.equals("climate") || d.equals("cover") || d.equals("media_player");
+    }
+
+    /**
+     * Left/right in adjust mode, one stop at a time. Light: off, 1%, 5%, 10% … 100%. Thermostat: the target, in the
+     * device's own steps (0.5° by default). Blinds: the position in 10% steps. Speaker: the volume in 2% steps.
+     */
     private void step(LightTile t, int dir) {
         Ha.Ent e = ent(t.id);
         if (e == null || ha == null) return;
         long now = System.currentTimeMillis();
         // while keys repeat, count from what was last asked for: HA's report of it arrives a moment later
-        int cur = now - t.askedAt < 2500 ? t.asked : e.on() ? Math.max(1, e.pct()) : 0;
-        int next = dir > 0 ? (cur < 1 ? 1 : cur < 5 ? 5 : Math.min(100, (cur / 5 + 1) * 5))
-                : (cur > 5 ? ((cur + 4) / 5 - 1) * 5 : cur > 1 ? 1 : 0);
-        if (next == cur) return;
+        boolean recent = now - t.askedAt < 2500;
+        double cur, next;
+        switch (domain(t.id)) {
+            case "climate": {
+                double st = e.stepT > 0 ? e.stepT : 0.5;
+                if (!recent && Double.isNaN(e.temperature)) return; // off, or a mode without a single target
+                cur = recent ? t.asked : e.temperature;
+                next = Math.max(e.minT, Math.min(e.maxT, Math.round((cur + dir * st) / st) * st));
+                if (next == cur) return;
+                ha.call("climate", "set_temperature", json("entity_id", t.id, "temperature", next), t.id);
+                break;
+            }
+            case "cover": {
+                if (!recent && e.position < 0) return; // a cover without set_position: OK still opens and closes it
+                cur = recent ? t.asked : e.position;
+                next = Math.max(0, Math.min(100, (Math.round(cur / 10) + dir) * 10));
+                if (next == cur) return;
+                ha.call("cover", "set_cover_position", json("entity_id", t.id, "position", (int) next), t.id);
+                break;
+            }
+            case "media_player": {
+                if (!recent && e.volume < 0) return;
+                cur = recent ? t.asked : Math.round(e.volume * 100);
+                next = Math.max(0, Math.min(100, (Math.round(cur / 2) + dir) * 2));
+                if (next == cur) return;
+                ha.call("media_player", "volume_set", json("entity_id", t.id, "volume_level", next / 100.0), t.id);
+                break;
+            }
+            default: {
+                int c = recent ? (int) t.asked : e.on() ? Math.max(1, e.pct()) : 0;
+                int n = dir > 0 ? (c < 1 ? 1 : c < 5 ? 5 : Math.min(100, (c / 5 + 1) * 5))
+                        : (c > 5 ? ((c + 4) / 5 - 1) * 5 : c > 1 ? 1 : 0);
+                if (n == c) return;
+                cur = c;
+                next = n;
+                if (n == 0) ha.call("light", "turn_off", json("entity_id", t.id), t.id);
+                else ha.call("light", "turn_on", json("entity_id", t.id, "brightness_pct", n), t.id);
+            }
+        }
         t.asked = next;
         t.askedAt = now;
-        if (next == 0) ha.call("light", "turn_off", json("entity_id", t.id), t.id);
-        else ha.call("light", "turn_on", json("entity_id", t.id, "brightness_pct", next), t.id);
         t.update();
     }
 
@@ -2185,7 +2234,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private final class LightTile {
         final String id, room, name;
         private long expectAt, flashUntil, askedAt;
-        private int asked; // the brightness last asked for while dimming
+        private double asked; // what was last asked for while adjusting: brightness, target, position or volume
         private String flash;
         final LinearLayout v;
         final TextView roomTv, stateTv, nameTv;
@@ -2218,9 +2267,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
             tp.topMargin = dp(6);
             v.addView(track, tp);
-            boolean dimmable = "light".equals(domain(id));
-            // long-press: dim it (hold OK once more to move the tile); what can't be dimmed goes straight to moving
-            tile(v, new Tile("light:" + id, () -> act(this), dimmable ? () -> startAdjust(this) : () -> startMove("light:" + id)), true);
+            // long-press: adjust it (hold OK once more to move the tile); what has nothing to adjust goes straight to moving
+            tile(v, new Tile("light:" + id, () -> act(this), adjustable(id) ? () -> startAdjust(this) : () -> startMove("light:" + id)), true);
         }
 
         /** After OK: if HA hasn't reported any change within 6 s, say so on the tile. */
@@ -2248,8 +2296,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
         void update() {
             Ha.Ent e = ent(id);
-            boolean adj = adjusting == this;
-            String d = domain(id), st;
+            boolean adj = adjusting == this, recent = adj && System.currentTimeMillis() - askedAt < 2500;
+            String d = domain(id), st, adjVal = null;
             int pct = 0;
             boolean on = false;
             if (prefs.getString("token", null) == null) st = "—";
@@ -2261,17 +2309,39 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     pct = e.pct() < 0 ? 100 : e.pct();
                     st = e.pct() < 0 ? "on" : e.pct() + "%";
                 } else st = "off";
+                if (recent) { // show the stop just asked for, not HA's lagging report
+                    on = asked > 0;
+                    pct = (int) asked;
+                }
+                adjVal = on ? pct + "%" : "off";
             } else if (d.equals("scene") || d.endsWith("button")) st = "run";
             else if (d.equals("script")) st = (on = e.on()) ? "running" : "run";
             else if (d.equals("vacuum")) {
                 on = "cleaning".equals(e.state) || "returning".equals(e.state);
                 st = e.state.replace('_', ' ');
+            } else if (d.equals("climate")) { // "21.5° → 22°": the room now, then what it's set to
+                on = !"off".equals(e.state);
+                double target = recent ? asked : e.temperature;
+                String now = Double.isNaN(e.current) ? "" : num(e.current) + "°";
+                st = !on ? (now.isEmpty() ? "off" : now + " · off") : Double.isNaN(target) ? now + " " + e.state
+                        : (now.isEmpty() ? "" : now + " → ") + num(target) + "°";
+                if (!Double.isNaN(target) && e.maxT > e.minT)
+                    pct = (int) Math.round((target - e.minT) * 100 / (e.maxT - e.minT));
+                adjVal = Double.isNaN(target) ? "—" : num(target) + "°";
+            } else if (d.equals("cover")) { // the bar is how far open it is
+                on = !"closed".equals(e.state);
+                int p = recent ? (int) asked : e.position;
+                pct = p >= 0 ? p : on ? 100 : 0;
+                st = e.state.endsWith("ing") || p < 0 ? e.state : p == 0 ? "closed" : p + "% open";
+                adjVal = p >= 0 ? p + "%" : e.state;
+            } else if (d.equals("media_player")) { // the bar is the volume
+                on = "playing".equals(e.state);
+                int vol = recent ? (int) asked : e.volume < 0 ? -1 : (int) Math.round(e.volume * 100);
+                pct = Math.max(0, vol);
+                st = (on ? "▶ " : "") + e.state.replace('_', ' ') + (vol >= 0 && !"off".equals(e.state) ? " · " + vol + "%" : "");
+                adjVal = vol >= 0 ? "vol " + vol + "%" : "no volume";
             } else st = e.state + (e.unit.isEmpty() ? "" : " " + e.unit);
-            if (adj && System.currentTimeMillis() - askedAt < 2500) { // show the stop just asked for, not HA's lagging report
-                on = asked > 0;
-                pct = asked;
-            }
-            if (adj) st = "◀ " + (on ? pct + "%" : "off") + " ▶";
+            if (adj) st = "◀ " + (adjVal == null ? "" : adjVal) + " ▶";
             boolean bad = flash != null && !adj;
             if (bad) st = flash;
             stateTv.setText(st);
@@ -2279,9 +2349,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
             nameTv.setTextColor(on ? theme.yellow : theme.fg);
             v.setAlpha(e != null && !e.available() ? 0.45f : 1f);
             bar.setBackgroundColor(theme.yellow);
-            if (!SWITCHY.contains(d)) pct = on ? 100 : 0;
-            ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = on ? pct : 0;
-            ((LinearLayout.LayoutParams) rest.getLayoutParams()).weight = on ? 100 - pct : 100;
+            boolean scaled = SWITCHY.contains(d) || d.equals("climate") || d.equals("cover") || d.equals("media_player");
+            if (!scaled) pct = on ? 100 : 0;
+            pct = Math.max(0, Math.min(100, pct));
+            boolean full = on || d.equals("cover") || d.equals("media_player"); // a closed blind or a paused speaker still has a level
+            ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = full ? pct : 0;
+            ((LinearLayout.LayoutParams) rest.getLayoutParams()).weight = full ? 100 - pct : 100;
             bar.requestLayout();
         }
     }
@@ -2396,7 +2469,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     private List<String[]> lightCands = new ArrayList<>(); // {entity, room, name}: the row's own first, then the rest of HA
     private boolean lightsDirty;
-    private static final String PICKABLE = "'light','switch','fan','input_boolean','scene','script','button','input_button','vacuum'";
+    private static final String PICKABLE = "'light','switch','fan','input_boolean','scene','script','button','input_button','vacuum','climate','cover','media_player'";
 
     /** ⚙ › lights: asks Home Assistant what there is (one small request), then a tick list. */
     private void lightsSheet() {

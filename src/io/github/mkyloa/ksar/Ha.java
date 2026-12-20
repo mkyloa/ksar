@@ -44,7 +44,13 @@ final class Ha {
         volatile String state = "unavailable";
         volatile int brightness = -1; // 0..255, -1 = none
         volatile String unit = "";
-        volatile double temperature = Double.NaN; // weather.* entities
+        volatile double temperature = Double.NaN; // weather.*: outside; climate.*: the target
+        volatile double current = Double.NaN;     // climate.*: the room's temperature now
+        volatile double minT = 7, maxT = 35, stepT = 0.5; // climate.*: what the target may be set to
+        volatile int position = -1;               // cover.*: 0 (closed) … 100 (open), -1 = can't be set
+        volatile double volume = -1;              // media_player.*: 0..1, -1 = none
+        volatile int kelvin = -1, minK = 2000, maxK = 6500; // light colour temperature, -1 = none (or not in white mode)
+        volatile boolean ct;                      // the light can do colour temperature
         volatile long changedAt; // when the state last changed (our clock)
 
         boolean on() {
@@ -348,7 +354,10 @@ final class Ha {
             setState(ent, e.optString("s", "unavailable"));
             ent.brightness = -1;
             ent.unit = "";
-            ent.temperature = Double.NaN;
+            ent.temperature = ent.current = Double.NaN;
+            ent.position = ent.kelvin = -1;
+            ent.volume = -1;
+            ent.ct = false;
             JSONObject attrs = e.optJSONObject("a");
             if (attrs != null) attrs(ent, attrs);
             changed(id);
@@ -368,7 +377,13 @@ final class Ha {
             JSONObject minus = d.optJSONObject("-");
             JSONArray gone = minus == null ? null : minus.optJSONArray("a");
             if (gone != null) for (int i = 0; i < gone.length(); i++)
-                if ("brightness".equals(gone.optString(i))) ent.brightness = -1;
+                switch (gone.optString(i)) { // e.g. a light turning off loses its brightness and colour
+                    case "brightness": ent.brightness = -1; break;
+                    case "color_temp_kelvin": ent.kelvin = -1; break;
+                    case "volume_level": ent.volume = -1; break;
+                    case "current_position": ent.position = -1; break;
+                    default: break;
+                }
             changed(id);
         }
         JSONArray r = ev.optJSONArray("r");
@@ -391,6 +406,21 @@ final class Ha {
         if (a.has("brightness")) e.brightness = a.isNull("brightness") ? -1 : a.optInt("brightness", -1);
         if (a.has("unit_of_measurement")) e.unit = a.optString("unit_of_measurement", "");
         if (a.has("temperature")) e.temperature = a.optDouble("temperature", Double.NaN);
+        if (a.has("current_temperature")) e.current = a.optDouble("current_temperature", Double.NaN);
+        if (a.has("min_temp")) e.minT = a.optDouble("min_temp", e.minT);
+        if (a.has("max_temp")) e.maxT = a.optDouble("max_temp", e.maxT);
+        if (a.has("target_temp_step")) e.stepT = a.optDouble("target_temp_step", e.stepT);
+        if (a.has("current_position")) e.position = a.isNull("current_position") ? -1 : a.optInt("current_position", -1);
+        if (a.has("volume_level")) e.volume = a.isNull("volume_level") ? -1 : a.optDouble("volume_level", -1);
+        if (a.has("color_temp_kelvin")) e.kelvin = a.isNull("color_temp_kelvin") ? -1 : a.optInt("color_temp_kelvin", -1);
+        if (a.has("min_color_temp_kelvin")) e.minK = a.optInt("min_color_temp_kelvin", e.minK);
+        if (a.has("max_color_temp_kelvin")) e.maxK = a.optInt("max_color_temp_kelvin", e.maxK);
+        if (a.has("supported_color_modes")) {
+            JSONArray m = a.optJSONArray("supported_color_modes");
+            boolean ct = false;
+            for (int i = 0; m != null && i < m.length(); i++) ct |= "color_temp".equals(m.optString(i));
+            e.ct = ct;
+        }
     }
 
     private Ent ent(String id) {
