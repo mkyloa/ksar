@@ -303,6 +303,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         fetchConfig();
         fetchWatching();
         checkUpdate(false);
+        ui.postDelayed(this::whatsNew, 600);
         startHa();
         loadWallpaper();
         if (autoAt != 0) ui.postDelayed(this::runAuto, 300);
@@ -3850,12 +3851,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             Updater.Release r = update;
             items.add("install " + r.version + " · " + Math.max(1, r.size / 1024) + " kb");
             acts.add(() -> installUpdate(r));
-            for (String line : r.notes.split("\n")) { // the release notes' bullets, without their commit links
-                if (!line.trim().matches("^[*-] .*") || items.size() >= 8) continue;
-                String l = line.trim().substring(2).replaceAll("\\s*\\(\\[[^]]*]\\([^)]*\\)\\)", "")
-                        .replaceAll("\\[([^]]*)]\\([^)]*\\)", "$1").replace("**", "").trim();
-                if (l.isEmpty()) continue;
-                items.add("  " + l.toLowerCase(Locale.ROOT));
+            for (String l : noteLines(r.notes, 7)) {
+                items.add("  " + l);
                 acts.add(() -> installUpdate(r));
             }
         }
@@ -3870,6 +3867,31 @@ public class HomeActivity extends Activity implements Ha.Listener {
             }, 2500);
         });
         sheet("update · installed " + have, items, 0, i -> acts.get(i).run(), null, this::settings);
+    }
+
+    /** A release's notes as plain lines: its bullets, without the commit links. */
+    private static List<String> noteLines(String notes, int max) {
+        List<String> out = new ArrayList<>();
+        for (String line : notes.split("\n")) {
+            if (!line.trim().matches("^[*-] .*") || out.size() >= max) continue;
+            String l = line.trim().substring(2).replaceAll("\\s*\\(\\[[^]]*]\\([^)]*\\)\\)", "")
+                    .replaceAll("\\[([^]]*)]\\([^)]*\\)", "$1").replace("**", "").trim();
+            if (!l.isEmpty()) out.add(l.toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    /** Once after an update: what the new version brought (its release notes, from the update check). */
+    private void whatsNew() {
+        String v = Updater.installedVersion(this), seen = prefs.getString("seen_ver", null);
+        if (v.equals(seen) || !started || !built) return; // not on screen yet: next time
+        prefs.edit().putString("seen_ver", v).apply();
+        if (seen == null || !v.equals(prefs.getString("upd_ver", "")) || sheetOpen) return; // a fresh install: nothing to tell
+        update = null;
+        updateBadge();
+        List<String> lines = noteLines(prefs.getString("upd_notes", ""), 10);
+        if (lines.isEmpty()) return;
+        sheet("updated to " + v, lines, 0, i -> closeSheet(), null, this::closeSheet);
     }
 
     private void installUpdate(Updater.Release r) {
