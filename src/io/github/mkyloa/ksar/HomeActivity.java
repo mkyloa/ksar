@@ -3187,6 +3187,19 @@ public class HomeActivity extends Activity implements Ha.Listener {
             }
             return true;
         }
+        int digit = k >= KeyEvent.KEYCODE_0 && k <= KeyEvent.KEYCODE_9 ? k - KeyEvent.KEYCODE_0
+                : k >= KeyEvent.KEYCODE_NUMPAD_0 && k <= KeyEvent.KEYCODE_NUMPAD_9 ? k - KeyEvent.KEYCODE_NUMPAD_0 : -1;
+        if (digit >= 0 && !sheetOpen) { // 1–9: the row with that marker in the top bar; 0: ⚙
+            if (first) {
+                endModes();
+                View v = digit == 0 ? findTile("settings") : digit <= rows.size() ? firstTile(rows.get(digit - 1)) : null;
+                if (v != null) {
+                    if (digit == 1 && scroll != null) scroll.smoothScrollTo(0, 0);
+                    v.requestFocus();
+                }
+            }
+            return true;
+        }
         if (k == KeyEvent.KEYCODE_MENU) { // the options key, where a remote has one, opens the same menu as long-press
             if (first && adjusting == null && moving == null) {
                 Tile t = focusedTile();
