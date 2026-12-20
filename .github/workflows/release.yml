@@ -1,4 +1,5 @@
-# On every push to main: semantic-release reads the commit messages since the last release (feat: → minor,
+# Every push and pull request: build the APK (with a throwaway key) so a broken build shows up at once.
+# On main, after that: semantic-release reads the commit messages since the last release (feat: → minor,
 # fix: → patch, a "BREAKING CHANGE" footer → major), and if there's something to release it builds, signs and
 # publishes build/ksar.apk as a GitHub release. ksar's ⚙ › update installs from there.
 name: release
@@ -6,34 +7,61 @@ name: release
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
+env:
+  # A stable platform, not whatever is newest on the runner (that can be a preview).
+  ANDROID_API: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$ANDROID_API" "build-tools;$ANDROID_BUILD_TOOLS" >/dev/null
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-$ANDROID_API/android.jar" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS" >> "$GITHUB_ENV"
+      - name: Build
+        run: KEYSTORE="$RUNNER_TEMP/check.keystore" KEYSTORE_PASS=check ./build.sh
 
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
+      - name: Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$ANDROID_API" "build-tools;$ANDROID_BUILD_TOOLS" >/dev/null
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-$ANDROID_API/android.jar" >> "$GITHUB_ENV"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS" >> "$GITHUB_ENV"
       # The release key: the same one for every release, or updates won't install over each other.
       - name: Signing key
         env:
@@ -41,7 +69,6 @@ jobs:
         run: |
           [ -n "$KEYSTORE_BASE64" ] || { echo "::error::the KEYSTORE_BASE64 secret is missing (see README › Releases)"; exit 1; }
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
-
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
