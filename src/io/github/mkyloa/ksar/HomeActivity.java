@@ -234,6 +234,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        CrashLog.install(this);
         prefs = getSharedPreferences("home", MODE_PRIVATE);
         density = getResources().getDisplayMetrics().density;
         mono = font("fonts/mono.ttf", Typeface.MONOSPACE);
@@ -3426,7 +3427,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     private void about() {
         List<String> lines = new ArrayList<>();
-        lines.add("ksar, a small and fast android tv launcher");
+        String crash = CrashLog.last(this);
+        if (crash != null) { // first, so it's seen: when, and what went wrong
+            String[] c = crash.split("\n");
+            lines.add("last crash · " + c[0].split(" · ")[0] + " · " + (c.length > 1 ? c[1] : "").replaceAll("^[\\w.$]+\\.", ""));
+        }
+        lines.add("ksar " + Updater.installedVersion(this) + ", a small and fast android tv launcher");
         lines.add("theme colours: omarchy (basecamp/omarchy), mit");
         lines.add("font: jetbrains mono, sil ofl 1.1");
         lines.add("theme in use: " + theme.name);
@@ -3434,7 +3440,25 @@ public class HomeActivity extends Activity implements Ha.Listener {
         lines.add("settings backup: Android/data/" + getPackageName() + "/files/settings.json");
         lines.add("now playing: " + (mediaAllowed ? "on" : "off (needs the notification-listener grant, see README)"));
         lines.add("recent: " + (usageAllowed ? "android's usage stats" : "apps opened from ksar (usage-stats grant: see README)"));
-        sheet("about", lines, 0, i -> settings(), null, this::settings);
+        sheet("about", lines, 0, i -> {
+            if (crash != null && i == 0) crashSheet(crash);
+            else settings();
+        }, null, this::settings);
+    }
+
+    /** The saved crash's first lines (enough to say where it happened), and a way to clear it. */
+    private void crashSheet(String crash) {
+        List<String> lines = new ArrayList<>();
+        for (String l : crash.split("\n")) {
+            if (lines.size() >= 14) break;
+            l = l.trim().replace("io.github.mkyloa.ksar.", "");
+            if (!l.isEmpty()) lines.add(l);
+        }
+        lines.add("clear it");
+        sheet("last crash", lines, lines.size() - 1, i -> {
+            if (i == lines.size() - 1) CrashLog.clear(this);
+            about();
+        }, null, this::about);
     }
 
     /** A centred list panel over the home screen; the rows behind it can't take focus while it is open. */
