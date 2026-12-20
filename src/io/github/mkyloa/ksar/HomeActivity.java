@@ -79,7 +79,7 @@ import java.util.function.IntConsumer;
  */
 public class HomeActivity extends Activity implements Ha.Listener {
     private static final int GAP = 10, SIDE = 40; // dp
-    private static final String[] ROWS = {"now playing", "lights", "favourites", "apps", "inputs"};
+    private static final String[] ROWS = {"now playing", "lights", "continue watching", "favourites", "apps", "inputs"};
     private static final String[] SIZES = {"small", "medium", "large"};
     private static final String CONFIG_PATH = "/local/ksar/config.json";
     private static final float ZOOM = 1.04f; // focused tile
@@ -198,6 +198,14 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private boolean mediaAllowed, nowShown;
     private List<TvInputInfo> inputs = new ArrayList<>();
 
+    // continue watching: config "jellyfin" is the server; ⚙ › jellyfin signs in with Quick Connect
+    private List<Jellyfin.Item> watching = new ArrayList<>();
+    private String watchNote = "", watchPrint = "";  // the note stands in for the tiles when something is wrong
+    private boolean watchDirty;                       // the list changed while it couldn't be redrawn
+    private final Map<String, Bitmap> stills = new HashMap<>();
+    private final Map<String, ImageView> stillViews = new HashMap<>();
+    private final Set<String> stillsLoading = new HashSet<>();
+
     // wallpaper
     private String wallKey = "";
     private Bitmap wall;
@@ -275,9 +283,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (importRestore()) built = false;
         boolean appsChanged = refreshApps() | refreshInputs();
         startMedia();
-        if (!built || appsChanged) render(built ? focusKey() : null);
+        if (!built || appsChanged || watchDirty) render(built ? focusKey() : null);
         ui.post(tick);
         fetchConfig();
+        fetchWatching();
         startHa();
         loadWallpaper();
         if (autoAt != 0) ui.postDelayed(this::runAuto, 300);
@@ -321,6 +330,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             appTiles.clear();
             lightTiles.clear();
             loading.clear();
+            stills.clear();
+            stillsLoading.clear();
             wall = null;
             wallKey = "";
             built = false;
@@ -342,6 +353,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 e.putString("ha", ha.matches("(?i)^https?://.*") ? ha : "http://" + ha);
             }
             if (o.has("token")) e.putString("token", o.getString("token"));
+            if (o.has("jellyfin_token")) { // a token from elsewhere, for servers with Quick Connect turned off
+                e.putString("jf_token", o.getString("jellyfin_token")).remove("jf_uid").remove("jf_name");
+                if (o.has("jellyfin_user_id")) e.putString("jf_uid", o.getString("jellyfin_user_id"));
+                watchPrint = "";
+            }
             e.apply();
             return true;
         } catch (Exception ignored) {
@@ -534,6 +550,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         stopMedia();
         startMedia();
         loadWallpaper();
+        fetchWatching();
         render(firstConfig ? defaultKey() : focusKey()); // first run: favourites just appeared, start on the first one
     }
 
@@ -1036,8 +1053,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
         appTiles.clear();
         allCount = null;
         lightTiles.clear();
+        stillViews.clear();
         rows.clear();
         nowTitle = nowSub = null;
+        watchDirty = false;
         applyBackground();
 
         LinearLayout body = new LinearLayout(this);
@@ -1054,6 +1073,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 if (nowShown) section(body, r, nowRow());
             } else if (!shown(r)) continue;
             else if (r.equals("lights")) section(body, r, lightsRow());
+            else if (r.equals("continue watching")) {
+                if (!watching.isEmpty() || !watchNote.isEmpty()) section(body, r, watchRow());
+            }
             else if (r.equals("favourites")) section(body, r, favsRow());
             else if (r.equals("apps")) section(body, r, appsGrid());
             else if (r.equals("inputs") && !inputs.isEmpty()) section(body, r, inputsRow());
@@ -1179,7 +1201,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
      * wins; anything it doesn't mention yet goes after its usual neighbour (your own rows follow favourites).
      */
     private List<String> rowOrder() {
-        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "favourites"));
+        List<String> usual = new ArrayList<>(Arrays.asList("now playing", "lights", "continue watching", "favourites"));
         for (String c : cats.keySet()) usual.add("cat:" + c);
         usual.addAll(Arrays.asList("apps", "inputs"));
         List<String> saved = new ArrayList<>(), out = new ArrayList<>();
@@ -1222,7 +1244,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     /** A heading and its row. With centred rows the heading starts where the row's first tile does. */
     private void section(LinearLayout body, String name, View r) {
-        if (pinApps && !spaced && !name.equals("lights") && !name.equals("now playing")) {
+        if (pinApps && !spaced && !name.equals("lights") && !name.equals("now playing") && !name.equals("continue watching")) {
             spaced = true; // the first row of apps: whatever room is left on the screen goes above it
             body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         }
@@ -1570,6 +1592,279 @@ public class HomeActivity extends Activity implements Ha.Listener {
         PlaybackState ps = media.getPlaybackState();
         if (ps != null && ps.getState() == PlaybackState.STATE_PLAYING) media.getTransportControls().pause();
         else media.getTransportControls().play();
+    }
+
+    // ---- continue watching (Jellyfin) ------------------------------------------------------------------------------
+
+    /** The server from config "jellyfin", with the token from ⚙ › jellyfin; null when there's no server. */
+    private Jellyfin jellyfin(boolean signedIn) {
+        String base = config.optString("jellyfin", "").trim();
+        if (base.isEmpty()) return null;
+        String dev = prefs.getString("jf_device", null);
+        if (dev == null) prefs.edit().putString("jf_device", dev = java.util.UUID.randomUUID().toString().replace("-", "")).apply();
+        return new Jellyfin(base, signedIn ? prefs.getString("jf_token", null) : null, dev);
+    }
+
+    private String jellyfinState() {
+        if (config.optString("jellyfin", "").trim().isEmpty()) return "not set up";
+        if (prefs.getString("jf_token", null) == null) return "not signed in";
+        return prefs.getString("jf_name", "signed in").toLowerCase(Locale.ROOT);
+    }
+
+    /** Asks Jellyfin what's half-watched (each time the home screen comes up); the row follows. */
+    private void fetchWatching() {
+        Jellyfin jf = jellyfin(true);
+        if (jf == null || !shown("continue watching")) {
+            setWatching(new ArrayList<>(), "");
+            return;
+        }
+        if (prefs.getString("jf_token", null) == null) {
+            setWatching(new ArrayList<>(), "not signed in to jellyfin · ⚙ › jellyfin");
+            return;
+        }
+        String uid = prefs.getString("jf_uid", null);
+        int w = Math.max(dp(tileW), 320);
+        io.execute(() -> {
+            List<Jellyfin.Item> got = null;
+            String note = "";
+            try {
+                String u = uid;
+                if (u == null || u.isEmpty()) {
+                    String me = jf.me();
+                    ui.post(() -> prefs.edit().putString("jf_uid", me).apply());
+                    u = me;
+                }
+                got = jf.continueWatching(u, 12, w);
+            } catch (Jellyfin.Failed f) {
+                note = f.auth ? "jellyfin refused the sign-in · ⚙ › jellyfin" : "jellyfin · " + f.getMessage();
+            }
+            List<Jellyfin.Item> list = got;
+            String n = note;
+            ui.post(() -> setWatching(list, n));
+        });
+    }
+
+    /** A null list keeps what's there (the server just didn't answer this time). */
+    private void setWatching(List<Jellyfin.Item> list, String note) {
+        if (list == null) {
+            list = watching;
+            if (!list.isEmpty()) note = ""; // last time's tiles beat a passing error
+        }
+        StringBuilder p = new StringBuilder(note);
+        Set<String> keep = new HashSet<>();
+        for (Jellyfin.Item i : list) {
+            p.append('|').append(i.id).append(' ').append(i.pct).append(i.sub).append(i.image);
+            keep.add(i.id + i.image);
+        }
+        stills.keySet().retainAll(keep);
+        if (p.toString().equals(watchPrint)) return;
+        watchPrint = p.toString();
+        watching = list;
+        watchNote = note;
+        if (!built || !started || sheetOpen) watchDirty = true; // redrawn when the sheet closes or the home screen returns
+        else render(focusKey());
+    }
+
+    private View watchRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        if (watching.isEmpty()) {
+            TextView t = text(watchNote, 12, theme.dimFg);
+            t.setPadding(0, dp(6), 0, dp(6));
+            row.addView(t);
+        }
+        for (Jellyfin.Item it : watching) row.addView(watchTile(it), gapParams(dp(tileW), dp(tileH)));
+        return hrow(row);
+    }
+
+    /** A still from the film or episode, its name on a dark band at the bottom, and how far in you are. */
+    private View watchTile(Jellyfin.Item it) {
+        FrameLayout v = new FrameLayout(this);
+        boolean pics = !tiles.equals("text");
+        if (pics) {
+            ImageView img = new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            v.addView(img, new FrameLayout.LayoutParams(-1, -1));
+            String key = it.id + it.image;
+            stillViews.put(key, img);
+            Bitmap b = stills.get(key);
+            if (b != null) img.setImageBitmap(b);
+            else loadStill(it, key);
+        }
+        LinearLayout cap = new LinearLayout(this);
+        cap.setOrientation(LinearLayout.VERTICAL);
+        cap.setPadding(dp(7), dp(pics ? 12 : 6), dp(7), dp(it.pct > 0 ? 7 : 5));
+        if (pics) cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0, Theme.alpha(theme.darkerBg, 0.9f)}));
+        TextView t = text(it.title, 11, theme.brightFg);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        cap.addView(t);
+        if (!it.sub.isEmpty()) {
+            TextView s = text(it.sub, 9, theme.fg);
+            s.setSingleLine(true);
+            s.setEllipsize(TextUtils.TruncateAt.END);
+            cap.addView(s);
+        }
+        v.addView(cap, new FrameLayout.LayoutParams(-1, -2, pics ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL));
+        if (it.pct > 0) {
+            LinearLayout track = new LinearLayout(this);
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            track.setBackgroundColor(Theme.alpha(theme.fg, 0.25f));
+            View bar = new View(this);
+            bar.setBackgroundColor(theme.accent);
+            track.addView(bar, new LinearLayout.LayoutParams(0, -1, it.pct));
+            track.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 100 - it.pct));
+            v.addView(track, new FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM));
+        }
+        tile(v, new Tile("watch:" + it.id, () -> openWatch(it), () -> watchMenu(it)), true);
+        return v;
+    }
+
+    private void loadStill(Jellyfin.Item it, String key) {
+        Jellyfin jf = jellyfin(true);
+        if (jf == null || it.image.isEmpty() || !stillsLoading.add(key)) return;
+        int w = dp(tileW), h = dp(tileH);
+        io.execute(() -> {
+            Bitmap b = null;
+            try {
+                byte[] data = jf.bytes(it.image);
+                if (data != null) b = toHardware(Apps.decode(data, w, h));
+            } catch (Throwable ignored) {
+            }
+            Bitmap fb = b;
+            ui.post(() -> {
+                stillsLoading.remove(key);
+                if (fb == null) return;
+                stills.put(key, fb);
+                ImageView iv = stillViews.get(key);
+                if (iv != null) iv.setImageBitmap(fb);
+            });
+        });
+    }
+
+    /** The Jellyfin app the tiles open: config "jellyfin_app", or Erg, or the official Jellyfin app. */
+    private String watchApp() {
+        String own = config.optString("jellyfin_app", "").trim();
+        PackageManager pm = getPackageManager();
+        for (String p : own.isEmpty() ? new String[]{"dev.erg.tv", "dev.erg.tv.debug", "org.jellyfin.androidtv"} : new String[]{own})
+            if (pm.getLeanbackLaunchIntentForPackage(p) != null || pm.getLaunchIntentForPackage(p) != null) return p;
+        return null;
+    }
+
+    /**
+     * OK: the item's page in Erg (or Jellyfin), where Resume is the first button. A plain intent to its start
+     * activity with "ItemId", like the app's own home-screen channels use: a MAIN/launcher intent would only bring
+     * the app back to where it was.
+     */
+    private void openWatch(Jellyfin.Item it) {
+        String pkg = watchApp();
+        if (pkg == null) return;
+        PackageManager pm = getPackageManager();
+        Intent l = pm.getLeanbackLaunchIntentForPackage(pkg);
+        if (l == null) l = pm.getLaunchIntentForPackage(pkg);
+        if (l == null || l.getComponent() == null) return;
+        try {
+            startActivity(new Intent().setComponent(l.getComponent()).putExtra("ItemId", it.id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void watchMenu(Jellyfin.Item it) {
+        String pkg = watchApp();
+        Apps.App a = pkg == null ? null : app(pkg);
+        List<String> items = Arrays.asList(
+                "open in " + (a != null ? a.label.toLowerCase(Locale.ROOT) : pkg != null ? pkg : "… (no jellyfin app installed)"),
+                "refresh the list", "hide this row");
+        sheet(it.title, items, 0, i -> {
+            closeSheet();
+            if (i == 0) openWatch(it);
+            else if (i == 1) {
+                watchPrint = "";
+                fetchWatching();
+            } else {
+                rowsOff.add("continue watching");
+                saveList("rows_off", new ArrayList<>(rowsOff));
+                render(null);
+            }
+        }, null, this::closeSheet);
+    }
+
+    /** ⚙ › jellyfin: sign in with Quick Connect (a code you approve in Jellyfin), or sign out. */
+    private void jellyfinSheet() {
+        if (jellyfin(false) == null) {
+            sheet("jellyfin", Arrays.asList("no server yet", "add \"jellyfin\": \"http://<server>:8096\" to the config"), 0,
+                    i -> settings(), null, this::settings);
+            return;
+        }
+        boolean in = prefs.getString("jf_token", null) != null;
+        List<String> items = new ArrayList<>();
+        items.add(in ? "sign in again with quick connect…" : "sign in with quick connect…");
+        if (in) items.add("sign out");
+        sheet("jellyfin · " + jellyfinState(), items, 0, i -> {
+            if (i == 0) quickConnect();
+            else {
+                prefs.edit().remove("jf_token").remove("jf_uid").remove("jf_name").apply();
+                watchPrint = "";
+                fetchWatching();
+                settings();
+            }
+        }, null, this::settings);
+    }
+
+    private void quickConnect() {
+        Jellyfin jf = jellyfin(false);
+        if (jf == null) return;
+        sheet("jellyfin · quick connect", Arrays.asList("asking jellyfin for a code…"), 0, i -> {
+        }, null, this::jellyfinSheet);
+        int seq = sheetSeq;
+        io.execute(() -> {
+            try {
+                String[] sc = jf.quickConnectStart();
+                ui.post(() -> {
+                    if (!sheetOpen || seq != sheetSeq) return;
+                    sheet("jellyfin · quick connect", Arrays.asList("code · " + sc[1],
+                            "approve it in jellyfin: your profile › quick connect", "waiting for it…"), 0, i -> {
+                    }, null, this::jellyfinSheet);
+                    pollQuickConnect(jf, sc[0], sheetSeq, System.currentTimeMillis() + 5 * 60_000);
+                });
+            } catch (Jellyfin.Failed f) {
+                ui.post(() -> quickConnectFailed(seq, f.getMessage()));
+            }
+        });
+    }
+
+    /** Every 3 s while the code is on screen, for up to 5 minutes. */
+    private void pollQuickConnect(Jellyfin jf, String secret, int seq, long until) {
+        ui.postDelayed(() -> {
+            if (!sheetOpen || seq != sheetSeq) return; // closed: stop asking
+            io.execute(() -> {
+                try {
+                    String[] r = jf.quickConnectPoll(secret);
+                    ui.post(() -> {
+                        if (!sheetOpen || seq != sheetSeq) return;
+                        if (r == null) {
+                            if (System.currentTimeMillis() < until) pollQuickConnect(jf, secret, seq, until);
+                            else quickConnectFailed(seq, "the code ran out · try again");
+                            return;
+                        }
+                        prefs.edit().putString("jf_token", r[0]).putString("jf_uid", r[1]).putString("jf_name", r[2]).apply();
+                        watchPrint = "";
+                        fetchWatching();
+                        sheet("jellyfin", Arrays.asList("signed in as " + r[2].toLowerCase(Locale.ROOT)), 0,
+                                i -> settings(), null, this::settings);
+                    });
+                } catch (Jellyfin.Failed f) {
+                    ui.post(() -> quickConnectFailed(seq, f.getMessage()));
+                }
+            });
+        }, 3000);
+    }
+
+    private void quickConnectFailed(int seq, String why) {
+        if (!sheetOpen || seq != sheetSeq) return;
+        sheet("jellyfin · quick connect", Arrays.asList(why), 0, i -> jellyfinSheet(), null, this::jellyfinSheet);
     }
 
     // ---- TV inputs ----------------------------------------------------------------------------------------------
@@ -2054,6 +2349,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             relook();
         });
         add.accept("lights · " + lightDefs().size() + " shown", this::lightsSheet);
+        add.accept("jellyfin · " + jellyfinState(), this::jellyfinSheet);
         add.accept("rows · " + (ROWS.length - rowsOff.size()) + " of " + ROWS.length, () -> rowsSheet(0));
         add.accept("row order", () -> orderSheet(0));
         add.accept("all apps", () -> allApps(0));
@@ -2753,7 +3049,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         overlay.removeAllViews();
         overlay.setBackgroundColor(0);
         content.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-        if (nowShown != nowVisible()) {
+        if (nowShown != nowVisible() || watchDirty) {
             render(sheetReturnKey);
             return;
         }
