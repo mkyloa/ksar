@@ -33,7 +33,7 @@ jobs:
           echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-$ANDROID_API/android.jar" >> "$GITHUB_ENV"
           echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS" >> "$GITHUB_ENV"
       - name: Build
-        run: KEYSTORE="$RUNNER_TEMP/check.keystore" KEYSTORE_PASS=check ./build.sh
+        run: KEYSTORE="$RUNNER_TEMP/check.keystore" KEYSTORE_PASS=check-only ./build.sh
 
   release:
     needs: build

@@ -51,7 +51,7 @@ KS=${KEYSTORE:-ksar.keystore}
 PASS=${KEYSTORE_PASS:-android}
 if [ ! -f "$KS" ]; then
   keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" \
-    -alias ksar -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ksar" >/dev/null 2>&1
+    -alias ksar -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ksar" >/dev/null
 fi
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 export KSAR_KS_PASS="$PASS" # through the environment, not the command line (which any process can read)
