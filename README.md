@@ -23,6 +23,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
 - **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red).
 - **Sleep timer:** ⚙ › sleep timer puts the TV to sleep in 15 min to 2 h, after running your own list in Home Assistant (lights off, a night scene…). A countdown sits by the clock, and a note shows a minute before.
 - **Themes:** all of [Omarchy](https://github.com/basecamp/omarchy)'s colour themes, with a live preview, and JetBrains Mono for the text.
+- **Wallpapers:** find new ones from the couch on [Wallhaven](https://wallhaven.cc) and in the [dharmx/walls](https://github.com/dharmx/walls) collection, try one on the real home screen before keeping it, and build a collection that can change on its own every day or each time the TV wakes.
 - **Tiles your way:** three app sizes (5, 6 or 7 per row), and three tile styles: TV banners, icons with names, or names only. Installed icon packs (the ADW / Nova format, including Projectivy's banner packs) show up as extra styles.
 - **Phone apps too:** sideloaded apps that have no TV launcher entry can be shown with ⚙ › phone apps.
 - **Your own names and banners:** rename any app or give it your own banner image from the config file.
@@ -164,7 +165,16 @@ Back never leaves the home screen. Pressing Home while you're on it jumps back t
 
 **Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers, media players, locks and door, window, motion, leak and smoke sensors Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
 
-**Wallpaper:** ⚙ › wallpaper picks an image file on the TV, switches back to the config's wallpaper or to none, and sets how much it is dimmed.
+**Wallpaper:** ⚙ › wallpaper keeps a collection of pictures on the TV.
+
+- **Find new…** lists two places to look. *Wallhaven*: top this month, newest, random, pictures close to your theme's accent colour, and topics (nature, space, minimal, pixel art… plus your own from the config's `wallpaper_topics`). *walls*: the folders of the dharmx/walls collection on GitHub (gruvbox, nord, minimal…); a folder named like your theme comes first. Only landscape pictures at least as large as the screen are listed (full HD is enough on a 4K one), and from Wallhaven only those it marks safe for work.
+- **OK on a picture tries it on:** it is fetched, then shown as the wallpaper behind the real home screen, with a small sheet in the corner: *use it*, *add to the collection* (keep it for later) or *back to the pictures*. Back, or leaving the home screen, puts the old wallpaper back.
+- **Collection** shows what you have, newest first, with `●` on the one in use. OK on a picture: use it, or delete it. The line in ⚙ › wallpaper says how many there are and how much room they take: the files are kept as they were downloaded, a few MB each.
+- **Add a file from the tv…** copies an image into the collection through a file manager on the TV.
+- **Change** picks another picture from the collection on its own: never, every day, or when the TV wakes.
+- **Dim**, **the one from the config** and **no wallpaper** work as before: a theme-coloured veil, the config's `wallpaper`, or the plain theme colour.
+
+While you look for pictures the TV talks to wallhaven.cc, or to raw.githubusercontent.com and images.weserv.nl (the image proxy that makes thumbnails for the walls collection, as its own gallery site uses), and to none of them otherwise. The pictures belong to their authors, not to ksar: it only fetches the ones you choose, for your own screen.
 
 **Favourites per row:** ⚙ › favourites sets after how many favourites the row wraps onto a new line. By default it is one row that scrolls sideways.
 
@@ -209,7 +219,8 @@ The keys, with comments (`config.example.json` is a plain starting point):
   "inputs": true,                         // HDMI row
   "now_playing": true,                    // needs the one-time grant above
   "wallpaper": "",                        // e.g. "/local/ksar/wall.jpg" (on Home Assistant) or any URL
-  "wallpaper_dim": 0.78                   // theme-coloured veil over the wallpaper, 0..1
+  "wallpaper_dim": 0.78,                  // theme-coloured veil over the wallpaper, 0..1
+  "wallpaper_topics": ["studio ghibli"]   // your own topics for ⚙ › wallpaper › find new › topics, listed first
 }
 ```
 
@@ -229,6 +240,8 @@ ksar also keeps a copy in a file that follows every change, and `tools/settings.
 ```
 
 The Home Assistant token is never in that file. Push it again with `push-token.sh`.
+
+Wallpapers are in the backup as a list of where they came from, not as pictures: after a restore ksar fetches them again, which takes a moment. A picture added from a file on the TV has no address to fetch it from, so it isn't restored.
 
 ## Build
 
@@ -253,13 +266,14 @@ ANDROID_SDK_ROOT=… JAVA_HOME=… ./build.sh      # -> build/ksar.apk
 | `SleepReceiver.java`, `SleepAdmin.java` | the sleep timer's two alarms, and the one-policy device admin that lets it put the TV to sleep |
 | `Apps.java` | the app list, banners and icons cached as raw pixels and drawn as hardware bitmaps, icon packs |
 | `Theme.java` | the Omarchy palettes |
+| `Walls.java` | wallpapers: Wallhaven's search, the walls collection's list, the collection on the TV, and when it changes |
 | `MediaListener.java` | the empty notification listener behind "now playing" |
 
 ## Checks
 
 `./tools/test.sh` runs the plain-JVM checks of the pure logic (no device). `./tools/smoke.sh [adb serial]` installs `build/ksar.apk` on a device or emulator, presses through ⚙, the rows, the number keys and an app's menu, and fails if ksar crashes; it leaves `build/smoke.png`. CI runs both on every push and pull request, the smoke test on a Google TV 14 emulator (Android TV 14, as on a TCL C7K).
 
-`tools/mock_ha.py` is a fake Home Assistant and Jellyfin, with made-up lights, a thermostat, blinds, a lock, a door sensor and films, for trying everything in an emulator without touching real devices. Its first lines say how to point ksar at it.
+`tools/mock_ha.py` is a fake Home Assistant and Jellyfin, with made-up lights, a thermostat, blinds, a lock, a door sensor and films, for trying everything in an emulator without touching real devices. It also stands in for the wallpaper sources, with generated pictures. Its first lines say how to point ksar at it.
 
 ## Releases
 
@@ -269,4 +283,4 @@ The workflow needs two repository secrets: `KEYSTORE_BASE64` (the release keysto
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The theme colours come from Omarchy (MIT) and the font is JetBrains Mono (SIL OFL 1.1). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). ksar is not affiliated with Omarchy.
+MIT, see [LICENSE](LICENSE). The theme colours come from Omarchy (MIT) and the font is JetBrains Mono (SIL OFL 1.1). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). ksar is not affiliated with Omarchy, Wallhaven or dharmx/walls, and ships none of their pictures.

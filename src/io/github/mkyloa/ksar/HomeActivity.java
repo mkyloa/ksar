@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
@@ -151,7 +150,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private final Set<String> rowsOff = new HashSet<>();
     private long autoAt;                            // when the TV booted or woke, for the "at power-on" setting
     private String lastExport = "";
-    private static final String[] BACKUP_KEYS = {"favs", "cats", "hidden", "rows_off", "theme", "size", "tiles", "auto", "phone", "fav_cols", "icons", "wall", "wall_dim", "tile_bg", "lights_order", "borders", "align", "lights_own", "rows_order", "pin", "markers", "font"};
+    private static final String[] BACKUP_KEYS = {"favs", "cats", "hidden", "rows_off", "theme", "size", "tiles", "auto", "phone", "fav_cols", "icons", "wall", "wall_dim", "tile_bg", "lights_order", "borders", "align", "lights_own", "rows_order", "pin", "markers", "font", "walls", "wall_change"};
     private long stoppedAt;
     private boolean frontAtSleep;
     private boolean forceConfig;
@@ -164,6 +163,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 frontAtSleep = started || now - stoppedAt < 2000; // the activity may stop just before the screen does
                 return;
             }
+            wallWoke = true;
+            if (started) changeWall();
             if (!frontAtSleep) return;
             frontAtSleep = false;
             autoAt = now;
@@ -223,6 +224,15 @@ public class HomeActivity extends Activity implements Ha.Listener {
     // wallpaper
     private String wallKey = "";
     private Bitmap wall;
+    private Bitmap wallBefore;                      // what to go back to while another picture is being tried on
+    private boolean wallTrying, wallWoke;           // a picture is being tried on; the TV woke since the last change
+    private boolean sheetDocked;                    // set just before sheet(): a small panel in the corner, nothing dimmed
+    private java.util.concurrent.ThreadPoolExecutor pics; // pictures from the net: a slow one mustn't hold up home-io
+    private TextView gridTitle;                     // the open grid's heading, for a download's progress
+    private List<Walls.Folder> wallFolders;         // the walls collection's folders, once they've been fetched
+    private int wallAt, findAt, folderAt;           // where those sheets were left
+    private final Set<String> wallsTried = new HashSet<>(); // pictures a restore already asked for, found or not
+    private static final String[] CHANGES = {"", "day", "wake"}, CHANGE_NAMES = {"never", "every day", "when the tv wakes"};
 
     // modes
     private LightTile adjusting, heldLight;
@@ -252,6 +262,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
             config = new JSONObject();
         }
         theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
+        Walls.hosts(config.optString("wallpaper_mock", ""));
+        adoptOldWall();
         if (prefs.getInt("art_v", 0) != 2) { // the pixel cache changed shape (see-through banners): start it over
             File[] old = new File(getCacheDir(), "art").listFiles();
             if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
@@ -275,6 +287,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         int boot = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         if (boot != prefs.getInt("boot", -1)) { // first start since the TV booted
             prefs.edit().putInt("boot", boot).apply();
+            wallWoke = true;
             if (android.os.SystemClock.elapsedRealtime() < 180_000) autoAt = android.os.SystemClock.elapsedRealtime();
         }
     }
@@ -288,6 +301,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         ui.removeCallbacksAndMessages(null);
         stopHa();
         io.shutdown();
+        if (pics != null) pics.shutdownNow();
     }
 
     @Override
@@ -307,7 +321,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         checkUpdate(false);
         ui.postDelayed(this::whatsNew, 600);
         startHa();
+        changeWall();
         loadWallpaper();
+        refetchWalls();
         if (autoAt != 0) ui.postDelayed(this::runAuto, 300);
     }
 
@@ -323,6 +339,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
         stopHa();
         stopMedia();
         stopNet();
+        File[] found = foundDir().listFiles(); // pictures fetched to be looked at and not kept
+        if (found != null && found.length > 0) io.execute(() -> {
+            for (File f : found) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        });
     }
 
     @Override
@@ -406,6 +427,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 Object v = all.get(k);
                 if (v == null) continue;
                 if (LIST_KEYS.contains(k)) v = new JSONArray((String) v);
+                else if (k.equals("walls")) v = wallSources(); // readable in the file: name -> address
                 o.put(k, v);
             }
         } catch (Exception e) {
@@ -463,6 +485,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 else if (v instanceof String && ((String) v).startsWith("[")) e.putString(k, (String) v); // older backups
                 else if (k.equals("favs")) e.putString(k, "[]"); // keeps the config from seeding favourites again
             } else if (v instanceof String) e.putString(k, (String) v);
+            else if (k.equals("walls") && v instanceof JSONObject) e.putString(k, v.toString());
         }
         e.commit();
         loadList("favs", favs);
@@ -474,6 +497,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         theme = Theme.get(this, prefs.getString("theme", config.optString("theme", Theme.DEFAULT)));
         applyLook();
         appsPrint = null; // "phone apps" may have changed
+        wallsTried.clear();
+        loadWallpaper();
+        refetchWalls();
         return true;
     }
 
@@ -643,6 +669,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             return;
         }
         prefs.edit().putString("config", s).apply();
+        Walls.hosts(config.optString("wallpaper_mock", ""));
         boolean firstConfig = !prefs.contains("favs");
         if (firstConfig) {
             JSONArray f = config.optJSONArray("favorites");
@@ -2411,7 +2438,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
     }
 
-    /** ⚙ › wallpaper: "" follows the config, "none" turns it off, "file:<path>" is a picture picked on the TV. */
+    /** ⚙ › wallpaper: "" follows the config, "none" turns it off, "file:<path>" is a picture from the collection. */
     private void loadWallpaper() {
         String own = prefs.getString("wall", "");
         boolean file = own.startsWith("file:");
@@ -2445,30 +2472,20 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     //noinspection ResultOfMethodCallIgnored
                     tmp.renameTo(cache);
                 }
-                BitmapFactory.Options o = new BitmapFactory.Options();
-                o.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(cache.getPath(), o);
-                o.inSampleSize = 1;
-                while (o.outWidth / (o.inSampleSize * 2) >= sw && o.outHeight / (o.inSampleSize * 2) >= sh) o.inSampleSize *= 2;
-                o.inJustDecodeBounds = false;
-                o.inPreferredConfig = Bitmap.Config.RGB_565;
-                Bitmap src = BitmapFactory.decodeFile(cache.getPath(), o);
-                if (src == null) {
+                Bitmap out = Walls.cover(cache, sw, sh); // centre-cropped to the screen
+                if (out == null) {
                     //noinspection ResultOfMethodCallIgnored
                     cache.delete(); // not an image: fetch it again next time
                     return;
                 }
-                float k = Math.max(sw / (float) src.getWidth(), sh / (float) src.getHeight()); // centre-crop to the screen
-                Bitmap out = Bitmap.createBitmap(sw, sh, Bitmap.Config.RGB_565);
-                android.graphics.Canvas cv = new android.graphics.Canvas(out);
-                cv.translate((sw - src.getWidth() * k) / 2f, (sh - src.getHeight() * k) / 2f);
-                cv.scale(k, k);
-                cv.drawBitmap(src, 0, 0, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
-                src.recycle();
                 Bitmap hw = toHardware(out);
                 ok = true;
                 ui.post(() -> {
                     if (!url.equals(wallKey)) return;
+                    if (wallTrying) { // another picture is being tried on: this one is what Back returns to
+                        wallBefore = hw;
+                        return;
+                    }
                     wall = hw;
                     if (built) applyBackground();
                 });
@@ -3227,32 +3244,79 @@ public class HomeActivity extends Activity implements Ha.Listener {
 
     private String wallName() {
         String own = prefs.getString("wall", "");
-        return own.startsWith("file:") ? "your picture" : own.equals("none") || config.optString("wallpaper", "").isEmpty() ? "none" : "from config";
+        if (!own.startsWith("file:")) return own.equals("none") || config.optString("wallpaper", "").isEmpty() ? "none" : "from config";
+        int n = Walls.files(wallDir()).length;
+        return n < 2 ? "your picture" : "one of your " + n;
     }
 
+    private File wallDir() {
+        return new File(getFilesDir(), "walls");
+    }
+
+    /** Pictures fetched to be looked at; the ones that are kept move from here into the collection. */
+    private File foundDir() {
+        return new File(getCacheDir(), "found");
+    }
+
+    /** A few threads of their own for pictures from the net; they end when there's been nothing to fetch for a while. */
+    private java.util.concurrent.Executor pics() {
+        if (pics == null) {
+            pics = new java.util.concurrent.ThreadPoolExecutor(3, 3, 20, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.LinkedBlockingQueue<>(), r -> new Thread(r, "home-pics"));
+            pics.allowCoreThreadTimeOut(true);
+        }
+        return pics;
+    }
+
+    /** For what was just asked for (a picture to try on, the next page): it doesn't queue behind the thumbnails. */
+    private void fetchNow(Runnable r) {
+        new Thread(r, "home-fetch").start();
+    }
+
+    private static String why(Exception e) {
+        return e instanceof java.io.IOException ? "no answer: is the tv online?"
+                : e instanceof org.json.JSONException ? "the answer made no sense" : String.valueOf(e.getMessage());
+    }
+
+    private long today() {
+        long now = System.currentTimeMillis();
+        return Walls.day(now, java.util.TimeZone.getDefault().getOffset(now));
+    }
+
+    /** Where the collection's pictures from the net came from (file name -> address): it's what a backup carries. */
+    private JSONObject wallSources() {
+        try {
+            return new JSONObject(prefs.getString("walls", "{}"));
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    /** ⚙ › wallpaper: the collection, where to find more, whether it changes on its own, and how much it is dimmed. */
     private void wallSheet() {
         List<String> items = new ArrayList<>();
         List<Runnable> acts = new ArrayList<>();
         String own = prefs.getString("wall", "");
-        items.add("pick a picture…");
+        File[] have = Walls.files(wallDir());
+        long bytes = 0;
+        for (File f : have) bytes += f.length();
+        items.add("collection · " + (have.length == 0 ? "empty" : have.length + (have.length == 1 ? " picture · " : " pictures · ") + Walls.size(bytes)));
+        acts.add(() -> collection(0));
+        items.add("find new…");
+        acts.add(this::findSheet);
+        items.add("add a file from the tv…");
         acts.add(() -> {
             closeSheet();
             pickImage(8);
         });
-        if (!config.optString("wallpaper", "").isEmpty() && !own.isEmpty()) {
-            items.add("the one from the config");
-            acts.add(() -> {
-                setWall("");
-                settings();
-            });
-        }
-        if (wall != null || !wallKey.isEmpty()) {
-            items.add("no wallpaper");
-            acts.add(() -> {
-                setWall("none");
-                settings();
-            });
-        }
+        int change = Math.max(0, Arrays.asList(CHANGES).indexOf(prefs.getString("wall_change", "")));
+        items.add("change · " + CHANGE_NAMES[change]);
+        acts.add(() -> sheet(have.length < 2 ? "change, once there are two pictures" : "change to another picture",
+                Arrays.asList(CHANGE_NAMES), change, i -> {
+                    wallWoke = false; // from now on, not for the last time the TV woke
+                    prefs.edit().putString("wall_change", CHANGES[i]).putLong("wall_day", today()).apply();
+                    wallSheet();
+                }, null, this::wallSheet));
         int[] dims = {0, 30, 50, 65, 78, 90};
         int now = Math.round(wallDim() * 100);
         items.add("dim · " + now + "%");
@@ -3269,16 +3333,475 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 wallSheet();
             }, null, this::wallSheet);
         });
-        sheet("wallpaper", items, 0, i -> acts.get(i).run(), null, this::settings);
+        if (!config.optString("wallpaper", "").isEmpty() && !own.isEmpty()) {
+            items.add("the one from the config");
+            acts.add(() -> {
+                setWall("");
+                settings();
+            });
+        }
+        if (wall != null || !wallKey.isEmpty()) {
+            items.add("no wallpaper");
+            acts.add(() -> {
+                setWall("none");
+                settings();
+            });
+        }
+        sheet("wallpaper", items, wallAt, i -> {
+            wallAt = i;
+            acts.get(i).run();
+        }, null, this::settings);
     }
 
+    /** The pictures stay in the collection whatever is chosen here: only "delete" in the collection removes one. */
     private void setWall(String v) {
-        String old = prefs.getString("wall", "");
-        if (old.startsWith("file:") && !old.equals(v)) //noinspection ResultOfMethodCallIgnored
-            new File(old.substring(5)).delete();
         prefs.edit().putString("wall", v).apply();
         closeSheet();
         loadWallpaper();
+    }
+
+    /** Before there was a collection, the one picked picture lived on its own: it becomes the collection's first. */
+    private void adoptOldWall() {
+        File[] parts = wallDir().listFiles((d, n) -> n.endsWith(".part")); // a restore that was cut short
+        if (parts != null) for (File f : parts) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        File[] old = getFilesDir().listFiles((d, n) -> n.startsWith("wall-"));
+        if (old == null || old.length == 0) return;
+        File dir = wallDir();
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        String own = prefs.getString("wall", "");
+        for (File f : old) {
+            File to = new File(dir, "tv-" + f.getName().substring(5));
+            if (f.renameTo(to) && own.equals("file:" + f.getAbsolutePath()))
+                prefs.edit().putString("wall", "file:" + to.getAbsolutePath()).apply();
+        }
+    }
+
+    /** ⚙ › wallpaper › change: another picture from the collection, once a day or when the TV wakes. */
+    private void changeWall() {
+        if (wallTrying) return; // not under a picture being tried on: the next time, then
+        String own = prefs.getString("wall", "");
+        long today = today();
+        boolean woke = wallWoke;
+        wallWoke = false;
+        if (!own.startsWith("file:") || !Walls.due(prefs.getString("wall_change", ""), prefs.getLong("wall_day", 0), today, woke)) return;
+        File[] fs = Walls.files(wallDir());
+        int current = -1;
+        for (int i = 0; i < fs.length; i++) if (own.equals("file:" + fs[i].getAbsolutePath())) current = i;
+        int next = Walls.next(fs.length, current, System.nanoTime());
+        SharedPreferences.Editor e = prefs.edit().putLong("wall_day", today);
+        if (next >= 0) e.putString("wall", "file:" + fs[next].getAbsolutePath());
+        e.apply();
+        if (next >= 0) loadWallpaper();
+    }
+
+    /**
+     * After a restore or a reinstall: the collection's pictures that came from the net are fetched again from where
+     * the backup says they were. Each is asked for once per run of the app.
+     */
+    private void refetchWalls() {
+        JSONObject from = wallSources();
+        File dir = wallDir();
+        List<String[]> gone = new ArrayList<>();
+        for (java.util.Iterator<String> k = from.keys(); k.hasNext() && gone.size() < 200; ) {
+            String name = k.next(), url = from.optString(name);
+            // the list may come from a backup file: only plain file names, only web addresses
+            if (!name.matches("[A-Za-z0-9][A-Za-z0-9._-]*") || !url.matches("(?i)https?://.+")) continue;
+            if (!new File(dir, name).exists() && wallsTried.add(name)) gone.add(new String[]{name, url});
+        }
+        if (gone.isEmpty()) return;
+        String own = prefs.getString("wall", "");
+        pics().execute(() -> {
+            boolean current = false;
+            for (String[] g : gone) {
+                try {
+                    File to = new File(dir, g[0]); // straight into the collection, through a .part file beside it
+                    Walls.download(g[1], to, Walls.CAP, 0, p -> {
+                    });
+                    current |= own.equals("file:" + to.getAbsolutePath());
+                } catch (Exception ignored) {
+                }
+            }
+            if (current) ui.post(this::loadWallpaper); // the wallpaper itself is back
+        });
+    }
+
+    // ---- finding wallpapers, and the collection -----------------------------------------------------------------
+
+    /** One list of pictures being looked through: a Wallhaven search, a folder of walls, or the collection. */
+    private static final class Browse {
+        final String title;
+        final Runnable back;
+        final List<Walls.Item> items = new ArrayList<>();
+        String shown;                                       // the grid's heading, without a note after it
+        String sorting, query = "", color = "", seed = ""; // a Wallhaven search, when there is a sorting
+        int page, last = 1, at;
+        boolean mine, loading, busy; // the collection; a page is on its way; a picture is being fetched or decoded
+
+        Browse(String title, Runnable back) {
+            this.title = title;
+            this.back = back;
+        }
+    }
+
+    /** ⚙ › wallpaper › find new: Wallhaven's lists and topics, and the folders of the walls collection on GitHub. */
+    private void findSheet() {
+        List<String> items = new ArrayList<>();
+        List<Runnable> acts = new ArrayList<>();
+        java.util.function.BiConsumer<String, Runnable> add = (name, act) -> {
+            items.add(name);
+            acts.add(act);
+        };
+        add.accept("# wallhaven", null);
+        add.accept("top this month", () -> wallhaven("top this month", "toplist", "", "", this::findSheet));
+        add.accept("newest", () -> wallhaven("newest", "date_added", "", "", this::findSheet));
+        add.accept("random", () -> wallhaven("random", "random", "", "", this::findSheet));
+        add.accept("close to my theme · " + theme.name,
+                () -> wallhaven("close to " + theme.name, "favorites", "", Walls.nearestColor(theme.accent), this::findSheet));
+        add.accept("topics…", this::topicsSheet);
+        add.accept("# walls · github.com/" + Walls.REPO, null);
+        add.accept(wallFolders == null ? "folders…" : "folders… · " + wallFolders.size(), this::foldersSheet);
+        Walls.Folder mine = themeFolder();
+        if (mine != null) add.accept(mine.name + " · " + mine.items.size(), () -> browse(folder(mine, this::findSheet)));
+        if (findAt <= 0 || findAt >= items.size()) findAt = 1;
+        sheet("find wallpapers", items, findAt, i -> acts.get(i).run(), i -> findAt = i, this::wallSheet);
+        if (wallFolders == null) { // fetched now for the folder named like the theme; "folders…" needs it anyway
+            int seq = sheetSeq;
+            loadFolders(() -> {
+                if (sheetOpen && seq == sheetSeq) findSheet();
+            }, null);
+        }
+    }
+
+    private void topicsSheet() {
+        List<String> topics = new ArrayList<>(Arrays.asList(Walls.TOPICS));
+        JSONArray own = config.optJSONArray("wallpaper_topics");
+        for (int i = 0; own != null && i < own.length(); i++) {
+            String t = own.optString(i).trim().toLowerCase(Locale.ROOT);
+            if (!t.isEmpty() && !topics.contains(t)) topics.add(i < topics.size() ? i : topics.size(), t); // yours first
+        }
+        sheet("wallhaven · topics", topics, 0, i -> wallhaven(topics.get(i), "favorites", topics.get(i), "", this::topicsSheet),
+                null, this::findSheet);
+    }
+
+    /** The folder of walls named like the theme (gruvbox, nord…), or like the first word of its name. */
+    private Walls.Folder themeFolder() {
+        if (wallFolders == null) return null;
+        String head = theme.name.contains("-") ? theme.name.substring(0, theme.name.indexOf('-')) : theme.name;
+        for (Walls.Folder f : wallFolders) if (f.name.equals(theme.name)) return f;
+        for (Walls.Folder f : wallFolders) if (f.name.equals(head)) return f;
+        return null;
+    }
+
+    private void loadFolders(Runnable then, java.util.function.Consumer<String> failed) {
+        int sw = getResources().getDisplayMetrics().widthPixels, sh = getResources().getDisplayMetrics().heightPixels;
+        File cache = new File(getCacheDir(), "walls.json");
+        pics().execute(() -> {
+            List<Walls.Folder> got = null;
+            String why = "";
+            try {
+                got = Walls.folders(cache, sw, sh);
+            } catch (Exception e) {
+                why = why(e);
+            }
+            List<Walls.Folder> fs = got;
+            String w = why;
+            ui.post(() -> {
+                if (fs != null) {
+                    wallFolders = fs;
+                    then.run();
+                } else if (failed != null) failed.accept(w);
+            });
+        });
+    }
+
+    private void foldersSheet() {
+        if (wallFolders == null) {
+            sheet("walls", Arrays.asList("asking github…"), 0, i -> {
+            }, null, this::findSheet);
+            int seq = sheetSeq;
+            loadFolders(() -> {
+                if (sheetOpen && seq == sheetSeq) foldersSheet();
+            }, why -> {
+                if (sheetOpen && seq == sheetSeq) sheet("walls", Arrays.asList(why), 0, i -> findSheet(), null, this::findSheet);
+            });
+            return;
+        }
+        List<Walls.Folder> fs = new ArrayList<>(wallFolders);
+        Walls.Folder mine = themeFolder();
+        if (mine != null && fs.remove(mine)) fs.add(0, mine);
+        List<String> items = new ArrayList<>();
+        for (Walls.Folder f : fs) items.add(f.name + " · " + f.items.size());
+        sheet("walls · folders", items, Math.min(folderAt, items.size() - 1), i -> {
+            folderAt = i;
+            browse(folder(fs.get(i), this::foldersSheet));
+        }, null, this::findSheet);
+    }
+
+    private Browse folder(Walls.Folder f, Runnable back) {
+        Walls.proxyFails = 0; // the thumbnail proxy gets another go with every folder
+        Browse b = new Browse("walls · " + f.name, back);
+        b.items.addAll(f.items);
+        return b;
+    }
+
+    /** A Wallhaven search: its first page opens the grid, the next ones come as the last row is reached. */
+    private void wallhaven(String title, String sorting, String query, String color, Runnable back) {
+        Browse b = new Browse("wallhaven · " + title, back);
+        b.sorting = sorting;
+        b.query = query;
+        b.color = color;
+        sheet(b.title, Arrays.asList("asking wallhaven…"), 0, i -> {
+        }, null, back);
+        page(b, 1);
+    }
+
+    private void page(Browse b, int page) {
+        if (b.loading) return;
+        b.loading = true;
+        int seq = sheetSeq, sw = getResources().getDisplayMetrics().widthPixels, sh = getResources().getDisplayMetrics().heightPixels;
+        fetchNow(() -> {
+            Walls.Page got = null;
+            String why = "";
+            try {
+                got = Walls.search(b.sorting, b.query, b.color, b.seed, page, sw, sh);
+            } catch (Exception e) {
+                why = why(e);
+            }
+            Walls.Page p = got;
+            String w = why;
+            ui.post(() -> {
+                b.loading = false;
+                if (!sheetOpen || seq != sheetSeq) return; // left meanwhile; it is asked for again when it's needed
+                if (p == null || page == 1 && p.items.isEmpty()) {
+                    if (page == 1) sheet(b.title, Arrays.asList(p == null ? w : "nothing found"), 0, i -> b.back.run(), null, b.back);
+                    else gridNote(b.shown + "  ·  " + w);
+                    return;
+                }
+                Set<String> have = new HashSet<>();
+                for (Walls.Item it : b.items) have.add(it.name);
+                for (Walls.Item it : p.items) if (have.add(it.name)) b.items.add(it); // a page can repeat the one before
+                b.page = page;
+                b.last = p.last;
+                b.seed = p.seed;
+                if (page == 1) browse(b);
+                else if (picker != null) {
+                    ((android.widget.BaseAdapter) picker.getAdapter()).notifyDataSetChanged();
+                    gridNote(b.shown = shown(b));
+                }
+            });
+        });
+    }
+
+    /** ⚙ › wallpaper › collection: every picture kept on the TV, newest first. */
+    private void collection(int at) {
+        sheet("collection", Arrays.asList("looking…"), 0, i -> {
+        }, null, this::wallSheet);
+        int seq = sheetSeq;
+        File dir = wallDir();
+        io.execute(() -> {
+            List<Walls.Item> all = Walls.list(dir);
+            ui.post(() -> {
+                if (!sheetOpen || seq != sheetSeq) return;
+                Browse b = new Browse("collection", this::wallSheet);
+                b.mine = true;
+                b.items.addAll(all);
+                b.at = at;
+                browse(b);
+            });
+        });
+    }
+
+    /** A grid's heading: what it lists and how many; "+" while Wallhaven has more pages, the room taken for the collection. */
+    private static String shown(Browse b) {
+        long bytes = 0;
+        for (Walls.Item it : b.items) bytes += it.bytes;
+        return b.title + "  (" + b.items.size() + (b.mine ? " · " + Walls.size(bytes) : b.sorting != null && b.page < b.last ? "+" : "") + ")";
+    }
+
+    private void gridNote(String s) {
+        if (gridTitle != null) gridTitle.setText("> " + s);
+    }
+
+    /** The grid for a list of pictures. OK on one tries it on (see {@link #tryWall}). */
+    private void browse(Browse b) {
+        if (b.items.isEmpty()) {
+            sheet(b.title, Arrays.asList(b.mine ? "nothing here yet: find some…" : "nothing here suits this screen"), 0, i -> {
+                if (b.mine) findSheet();
+                else b.back.run();
+            }, null, b.back);
+            return;
+        }
+        File dir = wallDir(), found = foundDir();
+        String current = prefs.getString("wall", "");
+        Set<String> have = new HashSet<>();
+        String[] names = dir.list();
+        if (names != null) have.addAll(Arrays.asList(names));
+        b.shown = shown(b);
+        grid(b.shown, new Cells<Walls.Item>() {
+            @Override
+            public int count() {
+                return b.items.size();
+            }
+
+            @Override
+            public Walls.Item at(int i) {
+                return b.items.get(i);
+            }
+
+            @Override
+            public String key(Walls.Item it) {
+                return it.name;
+            }
+
+            @Override
+            public String label(Walls.Item it) { // ● the wallpaper now, ✓ one you already have
+                return (current.equals("file:" + new File(dir, it.name).getAbsolutePath()) ? "● " : !b.mine && have.contains(it.name) ? "✓ " : "")
+                        + it.label();
+            }
+
+            @Override
+            public Bitmap thumb(Walls.Item it, int w, int h) {
+                return Walls.thumb(it, dir, found, w, h);
+            }
+        }, 4, 176, 99, ImageView.ScaleType.CENTER_CROP, pics(), b.at, i -> pickWall(b, i), i -> {
+            b.at = i;
+            if (b.sorting != null && b.page < b.last && i >= b.items.size() - 8) page(b, b.page + 1);
+        }, b.back);
+    }
+
+    /** OK on a picture: fetch it if it isn't on the TV yet (the title counts the percents), then try it on. */
+    private void pickWall(Browse b, int i) {
+        if (b.busy || i < 0 || i >= b.items.size()) return;
+        Walls.Item it = b.items.get(i);
+        b.at = i;
+        File mine = it.file != null ? it.file : new File(wallDir(), it.name), got = new File(foundDir(), it.name);
+        if (mine.exists() || got.exists()) {
+            tryWall(b, it, mine.exists() ? mine : got);
+            return;
+        }
+        b.busy = true;
+        int seq = sheetSeq;
+        String title = b.shown;
+        gridNote(title + "  ·  fetching…");
+        fetchNow(() -> {
+            String why = null;
+            try {
+                Walls.download(it.full, got, Walls.CAP, it.bytes, p -> ui.post(() -> {
+                    if (seq == sheetSeq) gridNote(title + "  ·  fetching " + p + "%");
+                }));
+            } catch (Exception e) {
+                why = why(e);
+            }
+            String w = why;
+            ui.post(() -> {
+                b.busy = false;
+                if (!sheetOpen || seq != sheetSeq) return;
+                if (w == null) tryWall(b, it, got);
+                else gridNote(title + "  ·  " + w);
+            });
+        });
+    }
+
+    /**
+     * Tries a picture on: the home screen as it will be with it, and a small sheet in the corner to keep it or not.
+     * Back, or leaving the home screen, puts the wallpaper back as it was, like a theme that was only being looked at.
+     */
+    private void tryWall(Browse b, Walls.Item it, File f) {
+        b.busy = true;
+        int seq = sheetSeq, sw = getResources().getDisplayMetrics().widthPixels, sh = getResources().getDisplayMetrics().heightPixels;
+        io.execute(() -> {
+            Bitmap decoded = null;
+            try {
+                decoded = toHardware(Walls.cover(f, sw, sh));
+            } catch (Throwable ignored) { // out of memory included
+            }
+            Bitmap bmp = decoded;
+            ui.post(() -> {
+                b.busy = false;
+                if (!sheetOpen || seq != sheetSeq) return;
+                if (bmp == null) {
+                    gridNote(b.shown + "  ·  that one can't be shown");
+                    return;
+                }
+                if (!wallTrying) wallBefore = wall;
+                wallTrying = true;
+                wall = bmp;
+                applyBackground();
+                boolean have = wallDir().equals(f.getParentFile()), current = prefs.getString("wall", "").equals("file:" + f.getAbsolutePath());
+                Runnable back = () -> {
+                    endTry();
+                    browse(b);
+                };
+                List<String> items = new ArrayList<>();
+                List<Runnable> acts = new ArrayList<>();
+                if (!current) {
+                    items.add("use it");
+                    acts.add(() -> {
+                        File kept = keep(it, f);
+                        if (kept == null) {
+                            back.run();
+                            return;
+                        }
+                        wallTrying = false; // what is on screen stays
+                        wallBefore = null;
+                        wallKey = "file:" + kept.getAbsolutePath();
+                        prefs.edit().putString("wall", wallKey).putLong("wall_day", today()).apply();
+                        closeSheet();
+                    });
+                }
+                if (!have) {
+                    items.add("add to the collection");
+                    acts.add(() -> {
+                        keep(it, f);
+                        back.run();
+                    });
+                } else {
+                    items.add("delete · " + Walls.size(f.length()));
+                    acts.add(() -> {
+                        Walls.delete(wallDir(), f.getName());
+                        JSONObject from = wallSources();
+                        from.remove(f.getName());
+                        prefs.edit().putString("walls", from.toString()).apply();
+                        thumbs.remove(f.getName());
+                        if (b.mine) b.items.remove(it);
+                        endTry();
+                        if (current) { // back to the config's wallpaper, or to none
+                            prefs.edit().putString("wall", "").apply();
+                            loadWallpaper();
+                        }
+                        browse(b);
+                    });
+                }
+                items.add("back to the pictures");
+                acts.add(back);
+                sheetDocked = true;
+                // on the wallpaper in use it starts on "back", so that pressing OK twice doesn't delete it
+                sheet(current ? "the wallpaper now" : it.label(), items, current ? items.size() - 1 : 0, i -> acts.get(i).run(), null, back);
+            });
+        });
+    }
+
+    private void endTry() {
+        if (!wallTrying) return;
+        wallTrying = false;
+        wall = wallBefore;
+        wallBefore = null;
+        if (built) applyBackground();
+    }
+
+    /** Moves a fetched picture into the collection (it may be there already) and notes its address for the backup. */
+    private File keep(Walls.Item it, File f) {
+        File dir = wallDir();
+        if (dir.equals(f.getParentFile())) return f;
+        try {
+            File to = Walls.install(f, dir, it.name); // a rename: the cache and the collection are on the same disk
+            if (it.full != null) prefs.edit().putString("walls", wallSources().put(it.name, it.full).toString()).apply();
+            return to;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void pickImage(int request) {
@@ -3346,10 +3869,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
             restorePicked(uri);
             return;
         }
-        if (request == 8) { // the wallpaper: our own copy of the file, as it is
-            File f = new File(getFilesDir(), "wall-" + Long.toHexString(System.currentTimeMillis()));
+        if (request == 8) { // a wallpaper: our own copy of the file, as it is, in the collection
+            File f = new File(wallDir(), "tv-" + Long.toHexString(System.currentTimeMillis()));
             io.execute(() -> {
                 boolean ok = false;
+                //noinspection ResultOfMethodCallIgnored
+                wallDir().mkdirs();
                 try (InputStream in = getContentResolver().openInputStream(uri);
                      java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
                     byte[] buf = new byte[16384];
@@ -3399,86 +3924,157 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     sheet(name + " · icon", Arrays.asList("nothing to pick in this pack"), 0, i -> closeSheet(), null, this::closeSheet);
                     return;
                 }
-                overlay.removeAllViews();
-                LinearLayout panel = new LinearLayout(this);
-                panel.setOrientation(LinearLayout.VERTICAL);
-                panel.setBackgroundColor(theme.darkBg);
-                panel.setForeground(border(theme.accent, 2));
-                panel.setPadding(dp(4), dp(4), dp(4), dp(8));
-                TextView ht = text("> " + name + " · icon  (" + names.size() + ")", 14, theme.brightFg);
-                ht.setPadding(dp(14), dp(10), dp(14), dp(8));
-                panel.addView(ht);
-                int tw = dp(120), th = dp(68);
-                android.widget.GridView g = new android.widget.GridView(this);
-                g.setNumColumns(5);
-                g.setHorizontalSpacing(dp(8));
-                g.setVerticalSpacing(dp(8));
-                g.setPadding(dp(12), dp(4), dp(12), dp(4));
-                g.setClipToPadding(false);
-                g.setVerticalScrollBarEnabled(false);
-                g.setSelector(border(theme.accent, 2));
-                g.setDrawSelectorOnTop(true);
-                g.setAdapter(new android.widget.BaseAdapter() {
+                grid(name + " · icon  (" + names.size() + ")", new Cells<String>() {
                     @Override
-                    public int getCount() {
+                    public int count() {
                         return names.size();
                     }
 
                     @Override
-                    public Object getItem(int i) {
+                    public String at(int i) {
                         return names.get(i);
                     }
 
                     @Override
-                    public long getItemId(int i) {
-                        return i;
+                    public String key(String n) {
+                        return n;
                     }
 
                     @Override
-                    public View getView(int i, View old, ViewGroup parent) {
-                        LinearLayout cell = (LinearLayout) old;
-                        if (cell == null) {
-                            cell = new LinearLayout(HomeActivity.this);
-                            cell.setOrientation(LinearLayout.VERTICAL);
-                            cell.setBackgroundColor(theme.lighterBg);
-                            ImageView iv = new ImageView(HomeActivity.this);
-                            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                            cell.addView(iv, new LinearLayout.LayoutParams(-1, th));
-                            TextView t = text("", 9, theme.dimFg);
-                            t.setSingleLine(true);
-                            t.setEllipsize(TextUtils.TruncateAt.END);
-                            t.setGravity(Gravity.CENTER);
-                            t.setPadding(dp(4), dp(2), dp(4), dp(4));
-                            cell.addView(t, new LinearLayout.LayoutParams(-1, -2));
-                        }
-                        String n = names.get(i);
-                        ImageView iv = (ImageView) cell.getChildAt(0);
-                        ((TextView) cell.getChildAt(1)).setText(n.replace('_', ' '));
-                        iv.setTag(n);
-                        Bitmap have = thumbs.get(n);
-                        iv.setImageBitmap(have);
-                        if (have == null) io.execute(() -> {
-                            if (!n.equals(iv.getTag())) return; // scrolled away before its turn came
-                            Bitmap b = Apps.thumb(pm, pack, n, tw, th);
-                            ui.post(() -> {
-                                if (picker == null || b == null) return;
-                                if (thumbs.size() > 150) thumbs.clear();
-                                thumbs.put(n, b);
-                                if (n.equals(iv.getTag())) iv.setImageBitmap(b);
-                            });
-                        });
-                        return cell;
+                    public String label(String n) {
+                        return n.replace('_', ' ');
                     }
-                });
-                int maxH = Math.min(dp(380), getResources().getDisplayMetrics().heightPixels - dp(120));
-                panel.addView(g, new LinearLayout.LayoutParams(-1, maxH));
-                overlay.addView(panel, new FrameLayout.LayoutParams(dp(5 * 120 + 4 * 8 + 32), -2, Gravity.CENTER));
-                picker = g;
-                pickerPick = i -> setIcon(key, "pack:" + pack + "/" + names.get(i));
-                g.requestFocus();
-                g.setSelection(0);
+
+                    @Override
+                    public Bitmap thumb(String n, int w, int h) {
+                        return Apps.thumb(pm, pack, n, w, h);
+                    }
+                }, 5, 120, 68, ImageView.ScaleType.FIT_CENTER, io, 0, i -> setIcon(key, "pack:" + pack + "/" + names.get(i)), null, this::closeSheet);
             });
         });
+    }
+
+    /** What a {@link #grid} shows: {@code at} is asked on the UI thread, {@code thumb} off it. */
+    private interface Cells<T> {
+        int count();
+
+        T at(int i);
+
+        String key(T t); // names its picture in the thumbnail cache
+
+        String label(T t);
+
+        Bitmap thumb(T t, int w, int h);
+    }
+
+    /**
+     * A panel of thumbnails over the home screen (cells of w×h dp, a line of text under each), moved through with
+     * the arrows; OK picks (see {@link #dispatchKeyEvent}). Thumbnails are made on {@code on} as their cells show up.
+     */
+    private <T> void grid(String title, Cells<T> cells, int columns, int w, int h, ImageView.ScaleType scale,
+                          java.util.concurrent.Executor on, int at, IntConsumer pick, IntConsumer moved, Runnable back) {
+        if (!sheetOpen) sheetReturnKey = focusKey();
+        sheetOpen = true;
+        sheetBack = back;
+        int seq = ++sheetSeq, tw = dp(w), th = dp(h), keep = tw * th > 50_000 ? 48 : 150; // fewer of the large ones
+        overlay.removeAllViews();
+        overlay.setBackgroundColor(Theme.alpha(theme.darkerBg, 0.6f));
+        content.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(theme.darkBg);
+        panel.setForeground(border(theme.accent, 2));
+        panel.setPadding(dp(4), dp(4), dp(4), dp(8));
+        TextView ht = text("> " + title, 14, theme.brightFg);
+        ht.setSingleLine(true);
+        ht.setEllipsize(TextUtils.TruncateAt.END);
+        ht.setPadding(dp(14), dp(10), dp(14), dp(8));
+        panel.addView(ht);
+        android.widget.GridView g = new android.widget.GridView(this);
+        g.setNumColumns(columns);
+        g.setHorizontalSpacing(dp(8));
+        g.setVerticalSpacing(dp(8));
+        g.setPadding(dp(12), dp(4), dp(12), dp(4));
+        g.setClipToPadding(false);
+        g.setVerticalScrollBarEnabled(false);
+        g.setSelector(border(theme.accent, 2));
+        g.setDrawSelectorOnTop(true);
+        g.setAdapter(new android.widget.BaseAdapter() {
+            @Override
+            public int getCount() {
+                return cells.count();
+            }
+
+            @Override
+            public Object getItem(int i) {
+                return cells.at(i);
+            }
+
+            @Override
+            public long getItemId(int i) {
+                return i;
+            }
+
+            @Override
+            public View getView(int i, View old, ViewGroup parent) {
+                LinearLayout cell = (LinearLayout) old;
+                if (cell == null) {
+                    cell = new LinearLayout(HomeActivity.this);
+                    cell.setOrientation(LinearLayout.VERTICAL);
+                    cell.setBackgroundColor(theme.lighterBg);
+                    ImageView iv = new ImageView(HomeActivity.this);
+                    iv.setScaleType(scale);
+                    cell.addView(iv, new LinearLayout.LayoutParams(-1, th));
+                    TextView t = text("", 9, theme.dimFg);
+                    t.setSingleLine(true);
+                    t.setEllipsize(TextUtils.TruncateAt.END);
+                    t.setGravity(Gravity.CENTER);
+                    t.setPadding(dp(4), dp(2), dp(4), dp(4));
+                    cell.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                }
+                T item = cells.at(i);
+                String k = cells.key(item);
+                ImageView iv = (ImageView) cell.getChildAt(0);
+                ((TextView) cell.getChildAt(1)).setText(cells.label(item));
+                iv.setTag(k);
+                Bitmap have = thumbs.get(k);
+                iv.setImageBitmap(have);
+                if (have == null) on.execute(() -> {
+                    if (seq != sheetSeq || !k.equals(iv.getTag())) return; // closed, or scrolled away before its turn came
+                    Bitmap b = cells.thumb(item, tw, th);
+                    ui.post(() -> {
+                        if (seq != sheetSeq || b == null) return;
+                        if (thumbs.size() > keep) thumbs.clear();
+                        thumbs.put(k, b);
+                        if (k.equals(iv.getTag())) iv.setImageBitmap(b);
+                    });
+                });
+                return cell;
+            }
+        });
+        if (moved != null) g.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(android.widget.AdapterView<?> parent, View v, int i, long id) {
+                moved.accept(i);
+            }
+
+            @Override
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {
+            }
+        });
+        TextView line = text("x", 9, theme.dimFg); // a cell's line of text, to know how tall a row is
+        line.setPadding(dp(4), dp(2), dp(4), dp(4));
+        line.measure(0, 0);
+        int rowsHere = (cells.count() + columns - 1) / columns;
+        int maxH = Math.min(dp(380), getResources().getDisplayMetrics().heightPixels - dp(120));
+        int allH = rowsHere * (th + line.getMeasuredHeight()) + (rowsHere - 1) * dp(8) + dp(8);
+        panel.addView(g, new LinearLayout.LayoutParams(-1, Math.min(maxH, allH)));
+        overlay.addView(panel, new FrameLayout.LayoutParams(dp(columns * w + (columns - 1) * 8 + 32), -2, Gravity.CENTER));
+        picker = g;
+        pickerPick = pick;
+        gridTitle = ht;
+        g.requestFocus();
+        g.setSelection(Math.max(0, Math.min(at, cells.count() - 1)));
     }
 
     private String tilesName(String t) {
@@ -3614,8 +4210,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
         sheetBack = back;
         sheetSeq++;
         picker = null;
+        gridTitle = null;
+        boolean docked = sheetDocked; // in the corner, with the home screen left as it is: a wallpaper being tried on
+        sheetDocked = false;
         overlay.removeAllViews();
-        overlay.setBackgroundColor(Theme.alpha(theme.darkerBg, 0.6f));
+        overlay.setBackgroundColor(docked ? 0 : Theme.alpha(theme.darkerBg, 0.6f));
         content.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
 
         LinearLayout panel = new LinearLayout(this);
@@ -3701,7 +4300,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         panel.addView(sv, new LinearLayout.LayoutParams(-1, -2));
         sv.getLayoutParams().height = items.size() > 10 ? maxH : -2;
 
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(420), -2, Gravity.CENTER);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(docked ? 300 : 420), -2, docked ? Gravity.BOTTOM | Gravity.END : Gravity.CENTER);
+        if (docked) lp.setMargins(0, 0, dp(SIDE), dp(28));
         overlay.addView(panel, lp);
         for (int i = 0; first == null && i < list.getChildCount(); i++) if (list.getChildAt(i).isFocusable()) first = list.getChildAt(i);
         if (first != null) first.requestFocus();
@@ -3715,7 +4315,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
         orderGrab = -1;
         picker = null;
         pickerPick = null;
+        gridTitle = null;
         thumbs.clear();
+        endTry(); // a wallpaper that was only being tried on
         overlay.removeAllViews();
         overlay.setBackgroundColor(0);
         content.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
@@ -3728,7 +4330,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (v != null) v.requestFocus();
     }
 
-    /** Closes any open sheet the way Back would, so a theme that was only being previewed is put back. */
+    /** Closes any open sheet the way Back would, so a theme or a wallpaper that was only being tried is put back. */
     private void dismissSheet() {
         if (!sheetOpen) return;
         Runnable back = sheetBack;
@@ -3745,7 +4347,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         boolean first = down && e.getRepeatCount() == 0;
         boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
                 || k == KeyEvent.KEYCODE_NUMPAD_ENTER || k == KeyEvent.KEYCODE_BUTTON_A;
-        if (picker != null && k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_ESCAPE) { // the pack browser: a plain grid
+        if (picker != null && k != KeyEvent.KEYCODE_BACK && k != KeyEvent.KEYCODE_ESCAPE) { // a grid of pictures (icon pack, wallpapers)
             if (!ok) return super.dispatchKeyEvent(e);
             if (first) centerDown = true;
             else if (!down && centerDown) {
@@ -4143,6 +4745,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         @Override
         public void run() {
             updateClock();
+            if (!sheetOpen) changeWall();
             ui.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000 + 50);
         }
     };

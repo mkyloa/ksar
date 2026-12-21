@@ -71,6 +71,63 @@ public final class Tests {
         eq("old app", "false", String.valueOf(HomeActivity.newApp(now - 4 * day, 10 * day, now)));
         eq("there before ksar", "false", String.valueOf(HomeActivity.newApp(now - day, now - day / 2, now)));
 
+        // wallpapers: what Wallhaven is asked
+        eq("top list", "https://wallhaven.cc/api/v1/search?categories=110&purity=100&ratios=16x9&atleast=1920x1080&sorting=toplist&topRange=1M&page=1",
+                Walls.searchUrl("https://wallhaven.cc", "toplist", "", "", "", 1, 1920, 1080));
+        eq("a topic, page 3", "http://x/api/v1/search?categories=110&purity=100&ratios=16x9&atleast=3840x2160&sorting=favorites&q=pixel%20art&page=3",
+                Walls.searchUrl("http://x", "favorites", "pixel art", "", "", 3, 3840, 2160));
+        eq("random keeps its seed, a colour", "http://x/api/v1/search?categories=110&purity=100&ratios=16x9&atleast=1920x1080&sorting=random&colors=66cccc&seed=t504xV&page=2",
+                Walls.searchUrl("http://x", "random", "", "66cccc", "t504xV", 2, 1920, 1080));
+        eq("gruvbox's accent", "66cccc", Walls.nearestColor(0xff7daea3));
+        eq("near black", "000000", Walls.nearestColor(0xff0a0a0a));
+        eq("a colour it has", "ea4c88", Walls.nearestColor(0xea4c88));
+        eq("a light grey", "cccccc", Walls.nearestColor(0xd0d0d4));
+        eq("tokyo night's blue", "0066cc", Walls.nearestColor(0x7aa2f7));
+        eq("just under a megabyte", "1.0 MB", Walls.size(999_900));
+
+        // wallpapers: the walls collection on GitHub
+        eq("full hd fits", true, Walls.fits(1920, 1080, 1920, 1080));
+        eq("too small", false, Walls.fits(1600, 900, 1920, 1080));
+        eq("portrait", false, Walls.fits(2160, 3840, 1920, 1080));
+        eq("full hd is enough on a 4k screen", true, Walls.fits(1920, 1080, 3840, 2160));
+        eq("ultrawide", true, Walls.fits(3440, 1440, 1920, 1080));
+        eq("unknown size", true, Walls.fits(0, 0, 1920, 1080));
+        eq("raw address", "https://raw.githubusercontent.com/dharmx/walls/main/m-26.jp/a%20b%231.png", Walls.rawUrl("m-26.jp/a b#1.png"));
+        eq("thumbnail through the proxy", "https://images.weserv.nl/?url=raw.githubusercontent.com%2Fdharmx%2Fwalls%2Fmain%2Fnord%2Fa.png&w=400&h=225&fit=cover&output=jpg",
+                Walls.thumbUrl("nord/a.png"));
+
+        // wallpapers: names in the collection, sizes
+        eq("wallhaven name", "wh-6l7zpl.jpg", Walls.whName("6l7zpl", "https://w.wallhaven.cc/full/6l/wallhaven-6l7zpl.jpg"));
+        eq("walls name", "gh-" + Integer.toHexString("nord/Some Pic_(1).PNG".hashCode()) + "-some-pic-1.png", Walls.ghName("nord/Some Pic_(1).PNG"));
+        eq("same file name, other folder", false, Walls.ghName("nord/a.png").equals(Walls.ghName("gruvbox/a.png")));
+        eq("megabytes", "2.2 MB", Walls.size(2_202_010));
+        eq("many megabytes", "46 MB", Walls.size(46_397_113));
+        eq("kilobytes", "399 KB", Walls.size(399_164));
+        eq("label", "3840×2160 · 2.2 MB", new Walls.Item("x", null, null, null, 2_202_010, 3840, 2160).label());
+        eq("label without a size", "399 KB", new Walls.Item("x", null, null, null, 399_164, 0, 0).label());
+
+        // wallpapers: changing on their own
+        eq("never", false, Walls.due("", 1, 2, true));
+        eq("a new day", true, Walls.due("day", 1, 2, false));
+        eq("same day", false, Walls.due("day", 2, 2, true));
+        eq("woke", true, Walls.due("wake", 2, 2, true));
+        eq("didn't wake", false, Walls.due("wake", 1, 2, false));
+        eq("only one picture", -1, Walls.next(1, 0, 7));
+        eq("nothing at all", -1, Walls.next(0, -1, 7));
+        eq("one picture, another in use", 0, Walls.next(1, -1, 7));
+        boolean other = true, all = true;
+        boolean[] seen = new boolean[5];
+        for (long s = -20; s < 20; s++) {
+            int n = Walls.next(5, 2, s);
+            other &= n >= 0 && n < 5 && n != 2;
+            if (n >= 0 && n < 5) seen[n] = true;
+        }
+        for (int i = 0; i < 5; i++) all &= seen[i] == (i != 2);
+        eq("never the current one", true, other);
+        eq("every other one comes up", true, all);
+        eq("days follow the clock where the tv is", 1L, Walls.day(23 * 3600_000L, 2 * 3600_000L));
+        eq("before 1970, west of greenwich", -1L, Walls.day(3600_000L, -2 * 3600_000L));
+
         System.out.println(failed == 0 ? "ok · " + run + " checks" : failed + " of " + run + " checks failed");
         System.exit(failed == 0 ? 0 : 1);
     }

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Smoke test on a device or emulator: install build/ksar.apk, start it, press through ⚙, the rows, the number keys
-# and an app's menu, then fail if ksar crashed or stopped. Leaves build/smoke.png. Without Home Assistant or
+# Smoke test on a device or emulator: install build/ksar.apk, start it, press through ⚙, the rows, the number keys,
+# ⚙ › wallpaper and an app's menu, then fail if ksar crashed or stopped. Leaves build/smoke.png. Without Home Assistant or
 # Jellyfin it checks the empty states.
 #   ./tools/smoke.sh [adb serial]
 # SMOKE_HOME=1 also makes ksar the home screen first (CI does; on your own TV that's your call), so Home is tested too.
@@ -26,6 +26,11 @@ for i in $(seq 1 30); do key DPAD_DOWN; done
 key BACK
 # ⚙ › about, ⚙ › rows (open and back)
 key KEYCODE_0; key DPAD_CENTER; key DPAD_CENTER; key BACK; key BACK
+# ⚙ › wallpaper: the (empty) collection, the list of places to find more, and back out
+key KEYCODE_0; key DPAD_CENTER; key DPAD_DOWN; key DPAD_CENTER
+key DPAD_CENTER; key BACK
+key DPAD_DOWN; key DPAD_CENTER; key DPAD_DOWN; key DPAD_DOWN; key BACK
+key BACK; key BACK
 # an app's long-press menu
 key KEYCODE_9; key KEYCODE_1; key DPAD_DOWN; key --longpress DPAD_CENTER; key BACK
 $A shell dumpsys activity activities | grep -m1 topResumedActivity | grep -q $PKG \
