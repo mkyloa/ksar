@@ -78,5 +78,6 @@
   "inputs": true,
   "now_playing": true,
   "wallpaper": "",
-  "wallpaper_dim": 0.78
+  "wallpaper_dim": 0.78,
+  "wallpaper_topics": []
 }

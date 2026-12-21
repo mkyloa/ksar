@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""A fake Home Assistant and Jellyfin for testing ksar in the emulator. Made-up devices and films only.
+"""A fake Home Assistant, Jellyfin and wallpaper sources for testing ksar in the emulator. Made-up devices, films
+and pictures only.
 
 Home Assistant: the config file, the websocket (auth, subscribe_entities, call_service, ping), /api/template and
 /api/services. Jellyfin: Quick Connect (code 424242, approved on the second poll), continue watching, next up,
 recently added and generated stills. Every service call is logged, and devices change state as asked.
+Wallpapers (the config's "wallpaper_mock" points ksar's three hosts here): Wallhaven's search (3 pages of 24), the
+walls collection's manifest and files, and the thumbnail proxy. All pictures are generated gradients.
 
   python3 tools/mock_ha.py build/calls.log          # listens on 127.0.0.1:8123; the emulator sees it as 10.0.2.2
   printf '{"ha":"http://10.0.2.2:8123","token":"test"}' > build/setup.json
   adb push build/setup.json /sdcard/Android/data/io.github.mkyloa.ksar/files/setup.json
   # ⚙ › jellyfin signs in with Quick Connect. Jellyfin's answers can be switched:
   curl -X POST localhost:8123/mock/empty               # or ok, fail (500), auth (401)
+  curl -X POST localhost:8123/mock/proxy-off           # the thumbnail proxy answers 502 (proxy-on puts it back)
 
 It accepts any token, so it only listens on this computer."""
-import base64, hashlib, json, socket, struct, sys, threading, time
+import base64, functools, hashlib, json, socket, struct, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = open(sys.argv[1] if len(sys.argv) > 1 else "calls.log", "a", buffering=1)
@@ -29,6 +33,8 @@ CONFIG = {
         {"id": "lock.front", "name": "front door"},
         {"id": "binary_sensor.balcony", "name": "balcony"}]}],
     "status": [{"id": "sensor.temp", "name": "inside"}, {"id": "weather.home", "name": "out"}],
+    "wallpaper_mock": "http://10.0.2.2:8123",  # a test-only key: Wallhaven, GitHub and the thumbnail proxy are here
+    "wallpaper_topics": ["studio ghibli"],
 }
 STATES = {
     "light.desk": {"s": "on", "a": {"brightness": 153, "color_temp_kelvin": 3000, "min_color_temp_kelvin": 2200,
@@ -46,6 +52,9 @@ STATES = {
 }
 subs = []  # (sock, lock, sub id)
 JF = {"mode": "ok", "polls": 0}  # ok | empty | fail | auth
+WALL = {"proxy": True}
+# the walls collection: folders of pictures; one too small, one portrait and one video, which ksar must leave out
+WALLS = {"gruvbox": 6, "nord": 5, "minimal": 3}
 import zlib
 
 
@@ -69,6 +78,44 @@ def png(w, h, rgb):
     raw = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
     def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+@functools.lru_cache(maxsize=64)
+def wallpng(w, h, seed):
+    """A picture quick enough to draw at 1920x1080: 48 columns of colour that fade downwards, and a lighter band."""
+    import colorsys
+    a = colorsys.hsv_to_rgb((seed * 0.137) % 1, 0.6, 0.9)
+    b = colorsys.hsv_to_rgb((seed * 0.137 + 0.15) % 1, 0.8, 0.25)
+    cols, rows = 48, []
+    for y in range(h):
+        band = 0.25 if (y * 9 // h) == seed % 9 else 0
+        row = bytearray(b"\0")
+        for c in range(cols):
+            t = min(1.0, c / cols * 0.6 + y / h * 0.4)
+            px = bytes(min(255, int(255 * (a[i] * (1 - t) + b[i] * t + band))) for i in range(3))
+            row += px * (w // cols + (1 if c < w % cols else 0))
+        rows.append(bytes(row))
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows), 1)) + chunk(b"IEND", b"")
+
+
+def seed_of(name):
+    return int(hashlib.md5(name.encode()).hexdigest()[:6], 16)
+
+
+def manifest():
+    files = []
+    for cat, n in WALLS.items():
+        for i in range(n):
+            files.append({"category": cat, "name": f"{cat} {i + 1}.png", "path": f"{cat}/{cat} {i + 1}.png", "ext": "png",
+                          "type": "image", "bytes": 60000, "alt": f"{cat} {i + 1}", "width": 1920, "height": 1080})
+    files += [{"category": "minimal", "name": "small.png", "path": "minimal/small.png", "ext": "png", "type": "image",
+               "bytes": 9000, "width": 1280, "height": 720},
+              {"category": "minimal", "name": "tall.png", "path": "minimal/tall.png", "ext": "png", "type": "image",
+               "bytes": 9000, "width": 2160, "height": 3840},
+              {"category": "minimal", "name": "clip.mp4", "path": "minimal/clip.mp4", "ext": "mp4", "type": "video", "bytes": 9000}]
+    cats = [{"slug": c, "label": c.title(), "count": n, "cover": f"{c}/{c} 1.png"} for c, n in WALLS.items()]
+    return {"generatedAt": "2026-12-21T00:00:00.000Z", "categories": cats, "files": files}
 
 
 def item(i, typ, name, pct=0, thumb=True, **kw):
@@ -191,6 +238,9 @@ class H(BaseHTTPRequestHandler):
         if not path.startswith(("/mock/", "/QuickConnect", "/Users", "/Sessions", "/Items", "/UserItems", "/Shows")):
             return None
         log("JF", method, self.path[:90], self.headers.get("Authorization", "")[-30:])
+        if path.startswith("/mock/proxy-"):
+            WALL["proxy"] = path.endswith("on")
+            return self.reply(200, "{}")
         if path.startswith("/mock/"):
             JF["mode"] = path[6:]; JF["polls"] = 0
             return self.reply(200, "{}")
@@ -212,8 +262,40 @@ class H(BaseHTTPRequestHandler):
         if path == "/Shows/NextUp": return self.reply(200, json.dumps({"Items": [] if JF["mode"] == "empty" else NEXTUP}))
         return self.reply(404, "{}")
 
+    def walls(self):
+        """Wallhaven's search, the walls collection on GitHub and the thumbnail proxy, all in one place."""
+        u = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(u.query)
+        me = "http://" + self.headers.get("Host", "10.0.2.2:8123")
+        if u.path == "/api/v1/search":
+            log("WALL", self.path)
+            page = int(q.get("page", ["1"])[0])
+            tag = hashlib.md5((q.get("q", [""])[0] + q.get("sorting", [""])[0] + q.get("colors", [""])[0]).encode()).hexdigest()[:4]
+            data = [{"id": f"{tag}{page}{i:02d}", "path": f"{me}/full/{tag}{page}{i:02d}.png", "dimension_x": 1920, "dimension_y": 1080,
+                     "resolution": "1920x1080", "file_size": 60000, "file_type": "image/png", "purity": "sfw",
+                     "thumbs": {"small": f"{me}/th/{tag}{page}{i:02d}.png"}} for i in range(24 if page <= 3 else 0)]
+            seed = "mockseed" if q.get("sorting") == ["random"] else None
+            return self.reply(200, json.dumps({"data": data, "meta": {"current_page": page, "last_page": 3, "per_page": 24,
+                                                                      "total": 72, "query": q.get("q", [None])[0], "seed": seed}}))
+        if u.path.startswith("/full/"):
+            log("WALL", self.path)
+            return self.reply(200, wallpng(1920, 1080, seed_of(u.path[6:-4])), "image/png")
+        if u.path.startswith("/th/"):
+            return self.reply(200, wallpng(300, 168, seed_of(u.path[4:-4])), "image/png")
+        if u.path == "/dharmx/walls/main/docs/manifest.json":
+            log("WALL", self.path)
+            return self.reply(200, json.dumps(manifest()))
+        if u.path.startswith("/dharmx/walls/main/"):
+            log("WALL", self.path)
+            return self.reply(200, wallpng(1920, 1080, seed_of(urllib.parse.unquote(u.path[19:]))), "image/png")
+        if u.path == "/" and "url" in q:  # the thumbnail proxy: ?url=<host>/dharmx/walls/main/<path>&w=400&h=225
+            if not WALL["proxy"]: return self.reply(502, "{}")
+            return self.reply(200, wallpng(400, 225, seed_of(q["url"][0].split("/main/", 1)[-1])), "image/png")
+        return None
+
     def do_GET(self):
         if self.jf("GET"): return
+        if self.walls(): return
         if self.path.startswith("/local/ksar/config.json"):
             return self.reply(200, json.dumps(CONFIG))
         if self.path == "/api/websocket":
