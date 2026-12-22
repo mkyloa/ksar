@@ -37,7 +37,25 @@ public final class Tests {
         eq("note limit", 1, HomeActivity.noteLines(notes, 1).size());
         eq("no bullets", List.of(), HomeActivity.noteLines("just text\n## heading", 5));
 
+        // the lights row's name, and how a long menu scrolls
+        eq("row name: lights and switches", "lights", HomeActivity.lightsName(Arrays.asList("light.desk", "switch.fan", "scene.night")));
+        eq("row name: with a thermostat", "devices", HomeActivity.lightsName(Arrays.asList("light.desk", "climate.living")));
+        int[] tops = {0, 20, 70, 120, 170, 220, 270, 290, 340, 390}; // a heading (20 high), 5 lines of 50, a heading, 3 lines; 440 in all
+        eq("menu: a line in view leaves the list alone", 0, HomeActivity.sheetScrollTo(tops, 3, 170, false, 0, 250, 440, 10));
+        eq("menu: down stops on a line's top edge", 70, HomeActivity.sheetScrollTo(tops, 5, 270, false, 0, 250, 440, 10));
+        eq("menu: the last line goes to the end", 190, HomeActivity.sheetScrollTo(tops, 9, 440, false, 0, 250, 440, 10));
+        eq("menu: up to a section's first line shows its heading", 0, HomeActivity.sheetScrollTo(tops, 1, 70, true, 120, 250, 440, 10));
+        eq("menu: up stops on a line's top edge", 70, HomeActivity.sheetScrollTo(tops, 3, 170, false, 170, 250, 440, 10));
+
         // top bar
+        List<String> st = Arrays.asList("inside 20.3°", "out 3.4° partly cloudy", "humidity 40%");
+        eq("status: all fit", 3, HomeActivity.fitCount(st, 100, String::length));
+        eq("status: whole readings only", 1, HomeActivity.fitCount(st, 30, String::length));
+        eq("status: two with their gap", 2, HomeActivity.fitCount(st, 37, String::length));
+        eq("status: the first one stays even when too wide", 1, HomeActivity.fitCount(st, 5, String::length));
+        eq("status: none", 0, HomeActivity.fitCount(List.of(), 50, String::length));
+        eq("hint: a white-spectrum light", "◀ ▶ brightness · ▲ ▼ warmth · OK done · hold OK to move the tile", HomeActivity.adjustHint("light", true));
+        eq("hint: a speaker", "◀ ▶ volume · OK done · hold OK to move the tile", HomeActivity.adjustHint("media_player", false));
         eq("weather word", "partly cloudy", HomeActivity.weather("partlycloudy"));
         eq("weather dash", "snowy rainy", HomeActivity.weather("snowy-rainy"));
         eq("weather night", "clear", HomeActivity.weather("clear-night"));

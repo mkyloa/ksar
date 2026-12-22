@@ -20,7 +20,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Recently added:** the newest unwatched films and shows on Jellyfin (a show's new episodes as one tile).
   - **Favourites**, then **recent** (the other apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
   - **HDMI inputs**, using the names you gave them on the TV.
-- **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red).
+- **Top bar:** Waybar-style row markers (the remote's number keys jump to them), a clock, Home Assistant sensors (e.g. `inside 21.5°   out -0.4° cloudy`), how many lights are on, and the network (`eth`, `wifi ▂▄▆`, or `offline` in red). Sensors that don't fit before the clock move to after it, whole.
 - **Sleep timer:** ⚙ › sleep timer puts the TV to sleep in 15 min to 2 h, after running your own list in Home Assistant (lights off, a night scene…). A countdown sits by the clock, and a note shows a minute before.
 - **Themes:** all of [Omarchy](https://github.com/basecamp/omarchy)'s colour themes, with a live preview, and JetBrains Mono for the text.
 - **Wallpapers:** find new ones from the couch on [Wallhaven](https://wallhaven.cc) and in the [dharmx/walls](https://github.com/dharmx/walls) collection, try one on the real home screen before keeping it, and build a collection that can change on its own every day or each time the TV wakes.
@@ -147,6 +147,10 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 
 Back never leaves the home screen. Pressing Home while you're on it jumps back to the first favourite. The number keys jump to rows: 1–9 match the markers in the top bar, 0 goes to ⚙. Up and Down return to the tile you were last on in a row, not just the nearest one.
 
+While a tile is being adjusted or moved, a line at the bottom of the screen says which keys do what. Menus wrap round: Up on the first line goes to the last, and a long menu fades out where there is more.
+
+The page scrolls by sections: it stops with a heading at the top edge, never with a slice of a row under the top bar. In menus that pick one of several (theme, sizes, tiles), a dot marks the choice in use.
+
 **New apps:** an app installed in the last three days wears a small `new` mark until you first open it from ksar.
 
 **Your own rows:** "put in row" offers the rows you already have, then names for a new one: streaming, music, games, tools, kids, tv, plus any names listed under `categories` in the config. A row appears with its first app and disappears when its last app leaves. An app lives in one place: favourites, one row, or the apps grid.
@@ -163,7 +167,7 @@ Back never leaves the home screen. Pressing Home while you're on it jumps back t
 
 **Row order:** ⚙ › row order lists the sections of the home screen. OK picks one up, Up/Down carries it, OK puts it down.
 
-**Lights row:** ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers, media players, locks and door, window, motion, leak and smoke sensors Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
+**Lights row:** it is headed `lights` while it holds only lights, switches, scenes and scripts, and `devices` once a thermostat, blind, speaker, lock or sensor joins them (⚙ and the row lists use the same name). Before Home Assistant is connected, OK on the row's note shows the steps and this TV's address. ⚙ › lights lists the lights, switches, fans, scenes, scripts, buttons, vacuums, thermostats, covers, media players, locks and door, window, motion, leak and smoke sensors Home Assistant has, with their rooms; tick the ones you want. Once you pick on the TV, that list replaces the config's `rooms` ("back to the config's list" undoes it). Entities named in the config's `never` are not offered. Long-press moves a tile.
 
 **Wallpaper:** ⚙ › wallpaper keeps a collection of pictures on the TV.
 

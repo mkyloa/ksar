@@ -240,6 +240,16 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private boolean sheetOpen, centerDown, longFired, swallow;
     private Runnable sheetBack;
     private String sheetReturnKey;
+    private LinearLayout sheetList;                 // the open sheet's lines, for wrapping round at its ends
+    private ScrollView sheetScroll;
+    private TextView hintTv, statusTv2;             // the line at the bottom of the screen; status that didn't fit left of the clock
+    private String noteText;                        // a passing remark on that line ("hidden · …")
+    private long noteUntil;
+    private final List<View> rowHeads = new ArrayList<>(); // the heading above each of {@link #rows}: the page scrolls to these
+    private LinearLayout body;                      // the page under the top bar
+    private int sheetMark = -1;                     // set just before sheet(): this line is the choice in use, and gets a dot
+    private int adjustW;                            // the adjusted tile's width when adjusting began: it keeps it
+    private final List<String> statusParts = new ArrayList<>();
 
     // ---- lifecycle --------------------------------------------------------------------------------------------
 
@@ -1255,6 +1265,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         favs.remove(pkg);
         for (List<String> l : cats.values()) l.remove(pkg);
         if (to != null) to.add(pkg);
+        if (to == favs) recent.remove(pkg); // recent shows the other apps: it's one row up now
         cats.values().removeIf(List::isEmpty); // a row exists while it has apps
         saveList("favs", favs);
         saveCats();
@@ -1292,8 +1303,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if ((isFav || cat != null) && !recent) {
             items.add("move");
             acts.add(() -> {
-                moving = a.pkg;
-                restyle(findTile(keyOf(a.pkg)));
+                startMove(a.pkg);
             });
         }
         if (isFav || cat != null) {
@@ -1320,6 +1330,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             hidden.add(a.pkg);
             saveList("hidden", new ArrayList<>(hidden));
             render(null);
+            note(a.label.toLowerCase(Locale.ROOT) + " is hidden · ⚙ › hidden apps brings it back");
         });
         items.add("app info");
         acts.add(() -> {
@@ -1405,7 +1416,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         redrawPending = false;
         applyBackground();
 
-        LinearLayout body = new LinearLayout(this);
+        rowHeads.clear();
+        body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, 0, 0, dp(40));
         nowShown = nowVisible();
@@ -1448,9 +1460,16 @@ public class HomeActivity extends Activity implements Ha.Listener {
         content.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         root.addView(content, new FrameLayout.LayoutParams(-1, -1));
         noClip(body); // a zoomed tile may draw a few px past its row; the scroll views still clip
+        hintTv = text("", 12, theme.fg);
+        hintTv.setBackgroundColor(theme.darkBg);
+        hintTv.setPadding(dp(12), dp(5), dp(12), dp(6));
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hp.bottomMargin = dp(16);
+        root.addView(hintTv, hp);
         overlay = new FrameLayout(this);
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         built = true;
+        updateHint();
 
         if (adjusting != null) { // the tile being dimmed was just rebuilt
             adjusting = lightTiles.get(adjusting.id);
@@ -1466,7 +1485,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         updateStatus();
         updateNow();
         loadArt();
-        View v = focus == null ? null : findTile(focus);
+        View v = focus == null ? null : findNear(focus);
         if (v == null) v = defaultTile();
         if (v != null) v.requestFocus();
         onFocusMoved(v);
@@ -1538,11 +1557,12 @@ public class HomeActivity extends Activity implements Ha.Listener {
         bar.addView(left, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
         bar.addView(clock, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         bar.addView(right, new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL));
+        statusTv2 = text("", 12, theme.fg); // what didn't fit before the clock goes after it
+        statusTv2.setSingleLine(true);
+        statusTv2.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(statusTv2, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
         // the status line ends a little before the clock, however many row markers sit in front of it
-        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int room = clock.getLeft() - left.getLeft() - statusTv.getLeft() - dp(24);
-            if (room > 0 && room != statusTv.getMaxWidth()) statusTv.post(() -> statusTv.setMaxWidth(room));
-        });
+        bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> statusTv.post(this::layoutStatus));
         return bar;
     }
 
@@ -1585,7 +1605,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void orderSheet(int at) {
         List<String> order = rowOrder(), items = new ArrayList<>();
         for (int i = 0; i < order.size(); i++) {
-            String r = order.get(i), name = r.startsWith("cat:") ? r.substring(4) : r;
+            String r = order.get(i), name = rowLabel(r);
             items.add((i == orderGrab ? "↕ " : "") + name + (i == orderGrab ? " · up / down moves it" : ""));
         }
         sheet(orderGrab < 0 ? "row order · OK picks a row up" : "row order · OK puts it down", items, at, i -> {
@@ -1615,9 +1635,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
             spaced = true; // the first row of apps: whatever room is left on the screen goes above it
             body.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
         }
-        View h = heading(name);
+        View h = heading(name.equals("lights") ? lightsName() : name);
         body.addView(h);
         body.addView(row(r));
+        rowHeads.add(h);
         rowNames.add(name);
         if (centred) r.addOnLayoutChangeListener((v, l, t, rr, b, ol, ot, or, ob) -> {
             View f = firstTile(r);
@@ -1650,6 +1671,51 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return h;
     }
 
+    /** "lights" while the row holds only lights and switches; with a thermostat, blinds or a lock in it, "devices". */
+    private String lightsName() {
+        List<String> ids = new ArrayList<>();
+        for (String[] d : lightDefs()) ids.add(d[0]);
+        return lightsName(ids);
+    }
+
+    static String lightsName(List<String> ids) {
+        for (String id : ids) {
+            String d = domain(id);
+            if (!SWITCHY.contains(d) && !d.equals("scene") && !d.equals("script")) return "devices";
+        }
+        return "lights";
+    }
+
+    private String rowLabel(String r) {
+        return r.startsWith("cat:") ? r.substring(4) : r.equals("lights") ? lightsName() : r;
+    }
+
+    /** No Home Assistant yet: what to do about it, with this TV's address for the adb command. */
+    private void haHelp() {
+        String ip = "<tv-ip>";
+        try {
+            android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
+            android.net.LinkProperties lp = cm.getLinkProperties(cm.getActiveNetwork());
+            if (lp != null) for (android.net.LinkAddress a : lp.getLinkAddresses())
+                if (a.getAddress() instanceof java.net.Inet4Address) ip = a.getAddress().getHostAddress();
+        } catch (Exception ignored) {
+        }
+        List<String> items = Arrays.asList(
+                "in home assistant, create a token: profile › security › long-lived access tokens",
+                "copy it, then on a computer with adb, in ksar's folder:",
+                "./tools/push-token.sh " + ip + ":5555 http://<home-assistant>:8123",
+                "the README has the rest (the config file that lists your lights)",
+                "hide this row");
+        sheet("home assistant · this tv is " + ip, items, 0, i -> {
+            if (i < items.size() - 1) return;
+            rowsOff.add("lights");
+            saveList("rows_off", new ArrayList<>(rowsOff));
+            closeSheet();
+            render(null);
+            note("row hidden · ⚙ › rows brings it back");
+        }, null, this::closeSheet);
+    }
+
     private View lightsRow() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1662,10 +1728,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
             row.addView(t.v, gapParams(-2, -2));
             t.update();
         }
-        if (lightTiles.isEmpty()) {
-            TextView t = text(prefs.getString("ha", null) == null
-                    ? "no home assistant yet · push setup.json (see README)"
-                    : "nothing here yet · ⚙ › lights picks what to show", 12, theme.dimFg);
+        if (lightTiles.isEmpty() && prefs.getString("ha", null) == null) { // a note you can act on, like jellyfin's
+            LinearLayout b = box();
+            b.addView(text("no home assistant yet · OK shows how to connect", 12, theme.fg));
+            tile(b, new Tile("light:setup", this::haHelp, null), true);
+            row.addView(b, gapParams(-2, -2));
+        } else if (lightTiles.isEmpty()) {
+            TextView t = text("nothing here yet · ⚙ › lights picks what to show", 12, theme.dimFg);
             t.setPadding(0, dp(6), 0, dp(6));
             row.addView(t);
         } else {
@@ -1775,7 +1844,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void updateStatus() {
         if (statusTv == null) return;
         JSONArray st = config.optJSONArray("status");
-        StringBuilder sb = new StringBuilder();
+        List<String> parts = new ArrayList<>();
         if (st != null && ha != null && "connected".equals(haStatus)) for (int i = 0; i < st.length(); i++) {
             JSONObject o = st.optJSONObject(i);
             String id = o == null ? null : o.optString("id", null);
@@ -1787,12 +1856,46 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 String u = e.unit.startsWith("°") ? "°" : e.unit.equals("%") ? "%" : e.unit.isEmpty() ? "" : " " + e.unit;
                 v = num(e.state) + u;
             }
-            if (sb.length() > 0) sb.append("   ");
             String name = o.optString("name", "");
-            sb.append(name.isEmpty() ? "" : name.toLowerCase(Locale.ROOT) + " ").append(v);
+            parts.add((name.isEmpty() ? "" : name.toLowerCase(Locale.ROOT) + " ") + v);
         }
-        statusTv.setText(sb.toString());
-        statusTv.setTextColor(theme.fg);
+        statusParts.clear();
+        statusParts.addAll(parts);
+        layoutStatus();
+    }
+
+    /**
+     * Whole readings only: as many as fit between the row markers and the clock, the rest after the clock. Nothing is
+     * cut mid-word unless a single reading is wider than the room there is.
+     */
+    private void layoutStatus() {
+        if (statusTv == null || statusTv2 == null || clock == null) return;
+        View left = (View) statusTv.getParent(), right = (View) haInfo.getParent();
+        boolean laid = clock.getWidth() > 0;
+        int room = clock.getLeft() - left.getLeft() - statusTv.getLeft() - statusTv.getPaddingLeft() - dp(24);
+        int room2 = right.getLeft() - clock.getRight() - dp(48);
+        int n = laid ? fitCount(statusParts, room, x -> statusTv.getPaint().measureText(x)) : statusParts.size();
+        String a = String.join("   ", statusParts.subList(0, n)), b = String.join("   ", statusParts.subList(n, statusParts.size()));
+        if (laid && room > 0 && statusTv.getMaxWidth() != room + statusTv.getPaddingLeft()) statusTv.setMaxWidth(room + statusTv.getPaddingLeft());
+        if (!a.contentEquals(statusTv.getText())) statusTv.setText(a);
+        if (!b.contentEquals(statusTv2.getText())) statusTv2.setText(b);
+        if (laid) {
+            statusTv2.setTranslationX(clock.getRight() + dp(24) - statusTv2.getLeft());
+            if (room2 > 0 && statusTv2.getMaxWidth() != room2) statusTv2.setMaxWidth(room2);
+            statusTv2.setVisibility(b.isEmpty() || room2 < dp(40) ? View.INVISIBLE : View.VISIBLE);
+        }
+    }
+
+    /** How many of the parts, joined by three spaces, fit in {@code room}: at least one when there are any. */
+    static int fitCount(List<String> parts, float room, java.util.function.ToDoubleFunction<String> width) {
+        int n = 0;
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            sb.append(n == 0 ? "" : "   ").append(p);
+            if (n > 0 && width.applyAsDouble(sb.toString()) > room) break;
+            n++;
+        }
+        return n;
     }
 
     /** Home Assistant's weather states in words: "partlycloudy" -> "partly cloudy", "snowy-rainy" -> "snowy rainy". */
@@ -2173,7 +2276,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         }
         LinearLayout cap = new LinearLayout(this);
         cap.setOrientation(LinearLayout.VERTICAL);
-        cap.setPadding(dp(7), dp(pics ? 12 : 6), dp(7), dp(it.pct > 0 ? 7 : 5));
+        cap.setPadding(dp(7), dp(pics ? 12 : 6), dp(7), dp(7));
         if (pics) cap.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{Theme.alpha(theme.darkerBg, 0.55f), Theme.alpha(theme.darkerBg, 0.92f)})); // stills often have a logo here
         TextView t = text(it.title, 11, theme.brightFg);
@@ -2845,6 +2948,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 st = sensorWord(e.deviceClass, on);
             } else st = e.state + (e.unit.isEmpty() ? "" : " " + e.unit);
             if (adj) st = "◀ " + (adjVal == null ? "" : adjVal) + " ▶";
+            // the longer text takes the room's place, so the tile keeps its width and its neighbours stay put
+            roomTv.setVisibility(adj ? View.GONE : View.VISIBLE);
+            v.setMinimumWidth(adj && adjustW > 0 ? adjustW : dp(150));
             boolean bad = flash != null && !adj;
             if (bad) st = flash;
             stateTv.setText(st);
@@ -2884,13 +2990,52 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void startAdjust(LightTile t) {
         if (ent(t.id) == null) return;
         adjusting = t;
+        adjustW = t.v.getWidth();
         t.update();
         restyle(t.v);
+        updateHint();
     }
 
     private void startMove(String what) {
         moving = what;
         restyle(findTile(keyOf(what)));
+        updateHint();
+    }
+
+    /**
+     * The line at the bottom of the screen: which keys do what while a tile is being adjusted or moved (the yellow
+     * border alone doesn't say), or a remark that passes after a few seconds.
+     */
+    private void updateHint() {
+        if (hintTv == null) return;
+        String s = null;
+        boolean mode = adjusting != null || moving != null;
+        if (adjusting != null) s = adjustHint(domain(adjusting.id), warmable(adjusting));
+        else if (moving != null) s = "◀ ▶ move · OK done";
+        else if (noteText != null && System.currentTimeMillis() < noteUntil) s = noteText;
+        hintTv.setVisibility(s == null ? View.GONE : View.VISIBLE);
+        if (s == null) return;
+        hintTv.setText(s);
+        hintTv.setForeground(border(mode ? theme.yellow : theme.muted, 1));
+    }
+
+    static String adjustHint(String domain, boolean warmth) {
+        String what = domain.equals("climate") ? "target" : domain.equals("cover") ? "position"
+                : domain.equals("media_player") ? "volume" : "brightness";
+        return "◀ ▶ " + what + (warmth ? " · ▲ ▼ warmth" : "") + " · OK done · hold OK to move the tile";
+    }
+
+    /** Says something at the bottom of the screen for a few seconds. */
+    private void note(String s) {
+        noteText = s;
+        final long until = noteUntil = System.currentTimeMillis() + 5000;
+        updateHint();
+        ui.postDelayed(() -> {
+            if (noteUntil == until) {
+                noteText = null;
+                updateHint();
+            }
+        }, 5000);
     }
 
     private void endModes() {
@@ -2903,6 +3048,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             restyle(a.v);
         }
         if (m != null) restyle(findTile(keyOf(m)));
+        updateHint();
         if (redrawPending && built && started && !sheetOpen) render(focusKey()); // a list that came in meanwhile
     }
 
@@ -2919,10 +3065,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
         add.accept("# look", null);
         add.accept("theme · " + theme.name, this::themes);
         add.accept("wallpaper · " + wallName(), this::wallSheet);
-        add.accept("text size · " + FONTS[fontAt()], () -> sheet("text size", Arrays.asList(FONTS), fontAt(), i -> {
-            prefs.edit().putString("font", FONTS[i]).apply();
-            relook();
-        }, null, this::settings));
+        add.accept("text size · " + FONTS[fontAt()], () -> {
+            sheetMark = fontAt();
+            sheet("text size", Arrays.asList(FONTS), fontAt(), i -> {
+                prefs.edit().putString("font", FONTS[i]).apply();
+                relook();
+            }, null, this::settings);
+        });
         add.accept("app size · " + sizeName(), this::sizes);
         add.accept("tiles · " + tilesName(tiles), this::tileStyles);
         add.accept("tile background · " + (tileFill == 0 ? "none" : tileFill + "%"), this::tileFills);
@@ -2944,7 +3093,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             prefs.edit().putString("align", centred ? "left" : "centre").apply();
             relook();
         });
-        add.accept("lights · " + lightDefs().size() + " shown", this::lightsSheet);
+        add.accept(lightsName() + " · " + lightDefs().size() + " shown", this::lightsSheet);
         add.accept("jellyfin · " + jellyfinState(), this::jellyfinSheet);
         add.accept("rows · " + (ROWS.length - rowsOff.size()) + " of " + ROWS.length, () -> rowsSheet(0));
         add.accept("row order", () -> orderSheet(0));
@@ -3003,7 +3152,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     /** ⚙ › lights: asks Home Assistant what there is (one small request), then a tick list. */
     private void lightsSheet() {
         String base = prefs.getString("ha", null), token = prefs.getString("token", null);
-        sheet("lights", Arrays.asList("asking home assistant…"), 0, i -> {
+        sheet(lightsName(), Arrays.asList("asking home assistant…"), 0, i -> {
         }, null, this::settings);
         int seq = sheetSeq;
         Set<String> never = new HashSet<>();
@@ -3057,7 +3206,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         boolean canReset = prefs.contains("lights_own");
         if (canReset) items.add("back to the config's list");
         if (items.isEmpty()) items.add("nothing to pick");
-        sheet(reached ? "lights" : "lights (home assistant didn't answer)", items, Math.min(at, items.size() - 1), i -> {
+        sheet(reached ? lightsName() : lightsName() + " (home assistant didn't answer)", items, Math.min(at, items.size() - 1), i -> {
             if (i >= lightCands.size()) {
                 if (!canReset) return;
                 prefs.edit().remove("lights_own").apply();
@@ -3218,6 +3367,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             names.add(levels[i] == 100 ? "100% · solid" : levels[i] == 0 ? "none · just the icon" : levels[i] + "%");
             if (Math.abs(levels[i] - tileFill) < Math.abs(levels[at] - tileFill)) at = i;
         }
+        sheetMark = at;
         sheet("tile background", names, at, i -> {
             prefs.edit().putString("tile_bg", String.valueOf(levels[i])).apply();
             relook();
@@ -3227,7 +3377,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void sizes() {
         List<String> items = new ArrayList<>();
         for (String z : SIZES) items.add(z + " · " + (z.equals("small") ? 7 : z.equals("large") ? 5 : 6) + " per row");
-        sheet("app size", items, Arrays.asList(SIZES).indexOf(sizeName()), i -> {
+        sheetMark = Arrays.asList(SIZES).indexOf(sizeName());
+        sheet("app size", items, sheetMark, i -> {
             prefs.edit().putString("size", SIZES[i]).apply();
             relook();
         }, null, this::settings);
@@ -3236,7 +3387,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
     private void favSizes() {
         List<String> items = new ArrayList<>(Arrays.asList("one row · scrolls sideways"));
         for (int n = 2; n <= cols; n++) items.add(n + " per row · then a new line");
-        sheet("favourites", items, favCols == 0 ? 0 : favCols - 1, i -> {
+        sheetMark = favCols == 0 ? 0 : favCols - 1;
+        sheet("favourites", items, sheetMark, i -> {
             prefs.edit().putString("fav_cols", String.valueOf(i == 0 ? 0 : i + 1)).apply();
             relook();
         }, null, this::settings);
@@ -4094,7 +4246,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         List<String> items = new ArrayList<>();
         for (String v : values) items.add(tilesName(v));
         if (values.size() == 3) items.add("no icon packs installed");
-        sheet("tiles", items, Math.max(0, values.indexOf(tiles)), i -> {
+        sheetMark = Math.max(0, values.indexOf(tiles));
+        sheet("tiles", items, sheetMark, i -> {
             if (i < values.size()) prefs.edit().putString("tiles", values.get(i)).apply();
             relook();
         }, null, this::settings);
@@ -4111,7 +4264,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
     /** Tick rows on and off; the home screen behind the sheet follows. */
     private void rowsSheet(int at) {
         List<String> items = new ArrayList<>();
-        for (String r : ROWS) items.add((shown(r) ? "[x] " : "[ ] ") + r);
+        for (String r : ROWS) items.add((shown(r) ? "[x] " : "[ ] ") + rowLabel(r));
         sheet("rows", items, at, i -> {
             if (!rowsOff.remove(ROWS[i])) rowsOff.add(ROWS[i]);
             saveList("rows_off", new ArrayList<>(rowsOff));
@@ -4133,6 +4286,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             if (names.get(i).equals(theme.name)) return;
             theme = Theme.get(this, names.get(i));
             render(sheetReturnKey);
+            sheetMark = names.indexOf(saved); // the dot stays on the saved theme while others are tried
             sheet("theme", names, i, pick -> {
                 prefs.edit().putString("theme", names.get(pick)).apply();
                 settings();
@@ -4142,6 +4296,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 settings();
             });
         };
+        sheetMark = names.indexOf(saved);
         sheet("theme", names, at, pick -> {
             prefs.edit().putString("theme", names.get(pick)).apply();
             settings();
@@ -4234,6 +4389,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         View first = null;
         List<Apps.App> withIcons = sheetApps;
         sheetApps = null;
+        int mark = sheetMark;
+        sheetMark = -1;
         int seq = sheetSeq, iconPx = dp(tileH * 0.52f);
         File artDir = new File(getCacheDir(), "art");
         for (int i = 0; i < items.size(); i++) {
@@ -4270,17 +4427,35 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 });
             }
             TextView name = text(dot < 0 ? item : item.substring(0, dot), 13, theme.fg);
-            if (dot < 0) name.setMaxLines(3); // a line without a value may wrap (release notes, messages)
-            else name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            it.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
             TextView value = dot < 0 ? null : text(item.substring(dot + 3), 13, theme.dimFg);
-            if (value != null) {
-                value.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            int room = dp(420 - 8 - 28 - 12) - (withIcons != null && i < withIcons.size() ? dp(34) : 0) - (i == mark ? dp(22) : 0);
+            if (value != null && name.getPaint().measureText(name.getText().toString())
+                    + value.getPaint().measureText(value.getText().toString()) > room) {
+                // too long for one line: the value goes under the name instead of both being cut short
+                LinearLayout col = new LinearLayout(this);
+                col.setOrientation(LinearLayout.VERTICAL);
+                name.setMaxLines(2);
+                value.setMaxLines(2);
                 value.setEllipsize(TextUtils.TruncateAt.END);
-                value.setMaxWidth(dp(230));
-                value.setPadding(dp(12), 0, 0, 0);
-                it.addView(value);
+                value.setPadding(0, dp(2), 0, 0);
+                col.addView(name);
+                col.addView(value);
+                it.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            } else {
+                if (dot < 0) name.setMaxLines(3); // a line without a value may wrap (release notes, messages)
+                else name.setSingleLine(true);
+                it.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                if (value != null) {
+                    value.setSingleLine(true);
+                    value.setPadding(dp(12), 0, 0, 0);
+                    it.addView(value);
+                }
+            }
+            if (i == mark) { // the choice in use
+                TextView m = text("●", 9, theme.accent);
+                m.setPadding(dp(10), 0, 0, 0);
+                it.addView(m);
             }
             it.setTag(new Tile("sheet:" + i, () -> pick.accept(idx), null));
             it.setFocusable(true);
@@ -4289,13 +4464,19 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 name.setTextColor(has ? theme.brightFg : theme.fg);
                 if (value != null) value.setTextColor(has ? theme.fg : theme.dimFg);
                 if (has && onFocus != null) onFocus.accept(idx);
+                if (has) x.post(() -> sheetSnap(list, x));
             });
             list.addView(it, new LinearLayout.LayoutParams(-1, -2));
             if (i == initial) first = it;
         }
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
+        sv.setVerticalFadingEdgeEnabled(true); // lines fade out where the list is cut: there's more that way
+        sv.setFadingEdgeLength(dp(26));
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         sv.addView(list);
+        sheetList = list;
+        sheetScroll = sv;
         int maxH = Math.min(dp(380), getResources().getDisplayMetrics().heightPixels - dp(120));
         panel.addView(sv, new LinearLayout.LayoutParams(-1, -2));
         sv.getLayoutParams().height = items.size() > 10 ? maxH : -2;
@@ -4307,6 +4488,42 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (first != null) first.requestFocus();
     }
 
+    /**
+     * A long list scrolls by whole lines: no line is left cut in half at the top, and the first line of a section
+     * brings its heading into view with it.
+     */
+    private void sheetSnap(LinearLayout list, View x) {
+        ScrollView s = sheetScroll;
+        if (s == null || x.getParent() != list || s.getChildAt(0) != list || list.getHeight() <= s.getHeight()) return;
+        int at = list.indexOfChild(x), n = list.getChildCount();
+        int[] tops = new int[n];
+        for (int i = 0; i < n; i++) tops[i] = list.getChildAt(i).getTop();
+        boolean head = at > 0 && !list.getChildAt(at - 1).isFocusable();
+        int f = sheetScrollTo(tops, at, x.getBottom(), head, s.getScrollY(), s.getHeight(), list.getHeight(), s.getVerticalFadingEdgeLength());
+        if (f != s.getScrollY()) s.smoothScrollTo(0, f);
+    }
+
+    /**
+     * Where a list scrolled to {@code y} should be so that line {@code at} shows: on a line's top edge.
+     * @param tops every line's top; {@code bottom} is the focused line's; {@code head}: the line above is a heading
+     */
+    static int sheetScrollTo(int[] tops, int at, int bottom, boolean head, int y, int h, int total, int fade) {
+        int top = tops[at], f = y;
+        int lowEdge = bottom < total ? fade : 0, highEdge = top > 0 ? fade : 0;
+        if (bottom > y + h - lowEdge) { // down: the first whole line at or past where Android would stop
+            f = bottom - h + lowEdge;
+            for (int t : tops) if (t >= f) { f = t; break; }
+        } else if (top < y + highEdge) { // up: the line that would be cut becomes the top one
+            f = top - highEdge;
+            for (int i = tops.length - 1; i >= 0; i--) if (tops[i] <= f) { f = tops[i]; break; }
+        } else { // nothing to bring into view, but a list left mid-line settles on one
+            for (int i = tops.length - 1; i >= 0; i--) if (tops[i] <= f) { f = tops[i]; break; }
+        }
+        if (head && tops[at - 1] < f) f = tops[at - 1];
+        if (at == 0 || head && at == 1) f = Math.min(f, tops[0]);
+        return Math.max(0, Math.min(f, total - h));
+    }
+
     private void closeSheet() {
         if (!sheetOpen) return;
         sheetOpen = false;
@@ -4316,6 +4533,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         picker = null;
         pickerPick = null;
         gridTitle = null;
+        sheetList = null;
+        sheetScroll = null;
         thumbs.clear();
         endTry(); // a wallpaper that was only being tried on
         overlay.removeAllViews();
@@ -4325,7 +4544,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             render(sheetReturnKey);
             return;
         }
-        View v = findTile(sheetReturnKey);
+        View v = findNear(sheetReturnKey);
         if (v == null) v = defaultTile();
         if (v != null) v.requestFocus();
     }
@@ -4431,6 +4650,16 @@ public class HomeActivity extends Activity implements Ha.Listener {
             if (first && ud) endModes();
             return true;
         }
+        if (ud && sheetOpen && first && sheetList != null && sheetList.hasFocus()) { // a list wraps round at its ends
+            int at = sheetList.indexOfChild(sheetList.getFocusedChild()), dir = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1, i = at + dir;
+            while (i >= 0 && i < sheetList.getChildCount() && !sheetList.getChildAt(i).isFocusable()) i += dir;
+            if (at >= 0 && (i < 0 || i >= sheetList.getChildCount())) { // nothing further that way
+                i = dir > 0 ? 0 : sheetList.getChildCount() - 1;
+                while (i != at && !sheetList.getChildAt(i).isFocusable()) i += dir;
+                if (i != at) sheetList.getChildAt(i).requestFocus();
+                return true;
+            }
+        }
         if (ud && !sheetOpen && down) { // into another row: back to the tile you had there, not the nearest one
             View to = rowReturn(k == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP : View.FOCUS_DOWN);
             if (to != null) {
@@ -4471,6 +4700,25 @@ public class HomeActivity extends Activity implements Ha.Listener {
         return key == null || content == null ? null : find(content, key);
     }
 
+    /** The tile, or when it's gone (signed in: the note became films; an app was hidden) the first one of its row. */
+    private View findNear(String key) {
+        View v = findTile(key);
+        int c = key == null ? -1 : key.indexOf(':');
+        return v != null || c < 0 || content == null ? v : findStart(content, key.substring(0, c + 1));
+    }
+
+    private static View findStart(View v, String start) {
+        if (v.getTag() instanceof Tile && ((Tile) v.getTag()).key.startsWith(start)) return v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View r = findStart(g.getChildAt(i), start);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
     private static View find(View v, String key) {
         if (v.getTag() instanceof Tile && key.equals(((Tile) v.getTag()).key)) return v;
         if (v instanceof ViewGroup) {
@@ -4509,8 +4757,40 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (row >= 0 && row < rowNames.size() && v != null && v.getTag() instanceof Tile)
             lastInRow.put(rowNames.get(row), ((Tile) v.getTag()).key);
         for (int i = 0; i < markers.size(); i++) markers.get(i).setTextColor(i == row ? theme.accent : theme.muted);
-        if (row == 0 && scroll != null) scroll.smoothScrollTo(0, 0);
+        snapPage(v, row, true);
         keepMargin(v);
+    }
+
+    /**
+     * The page stops with a section heading at its top edge, never with a slice of a row under the top bar: the
+     * topmost section from which the focused tile is still on screen. A section taller than the screen (a long apps
+     * grid) scrolls as Android would.
+     */
+    private void snapPage(View v, int row, boolean retry) {
+        if (scroll == null || body == null || v == null || row < 0 || row >= rowHeads.size()) return;
+        if (!v.isLaidOut() || scroll.getHeight() == 0) { // just rendered: once it has been measured
+            if (retry) scroll.post(() -> snapPage(v, row, false));
+            return;
+        }
+        int h = scroll.getHeight(), total = body.getHeight();
+        if (total <= h) return;
+        int bottom = v.getBottom() + dp(16);
+        for (ViewParent p = v.getParent(); p != body && p instanceof View; p = p.getParent()) bottom += ((View) p).getTop();
+        int target = snapTop(rowHeads, row, bottom, h);
+        if (target < 0) return;
+        final ScrollView sc = scroll;
+        if (target > total - h) { // the last rows: room below them, so their heading can reach the top
+            body.setPadding(0, 0, 0, body.getPaddingBottom() + target - (total - h));
+            sc.post(() -> sc.smoothScrollTo(0, target));
+        } else sc.smoothScrollTo(0, target);
+    }
+
+    private static int snapTop(List<View> heads, int row, int bottom, int h) {
+        for (int i = 0; i <= row; i++) {
+            int top = i == 0 ? 0 : heads.get(i).getTop();
+            if (bottom - top <= h) return top;
+        }
+        return -1;
     }
 
     /** A horizontal row only scrolls a focused tile just into view; keep the side margin around it too. */
@@ -4600,7 +4880,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             items.add("install " + r.version + " · " + Math.max(1, r.size / 1024) + " kb");
             acts.add(() -> installUpdate(r));
             for (String l : noteLines(r.notes, 7)) {
-                items.add("  " + l);
+                items.add("– " + l);
                 acts.add(() -> installUpdate(r));
             }
         }
