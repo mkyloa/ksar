@@ -53,6 +53,9 @@ final class Ha {
         volatile int kelvin = -1, minK = 2000, maxK = 6500; // light colour temperature, -1 = none (or not in white mode)
         volatile boolean ct;                      // the light can do colour temperature
         volatile int rgb = -1;                    // a light's colour (0xRRGGBB) while it's on, -1 = none
+        volatile float hue = -1;                  // its hue in degrees while it's on, -1 = none
+        volatile boolean colour;                  // the light can do colour
+        volatile boolean dim = true;              // the light can be dimmed (false: it only goes on and off)
         volatile long changedAt; // when the state last changed (our clock)
 
         boolean on() {
@@ -358,8 +361,9 @@ final class Ha {
             ent.unit = "";
             ent.temperature = ent.current = Double.NaN;
             ent.position = ent.kelvin = ent.rgb = -1;
-            ent.volume = -1;
-            ent.ct = false;
+            ent.volume = ent.hue = -1;
+            ent.ct = ent.colour = false;
+            ent.dim = true;
             JSONObject attrs = e.optJSONObject("a");
             if (attrs != null) attrs(ent, attrs);
             changed(id);
@@ -383,6 +387,7 @@ final class Ha {
                     case "brightness": ent.brightness = -1; break;
                     case "color_temp_kelvin": ent.kelvin = -1; break;
                     case "rgb_color": ent.rgb = -1; break;
+                    case "hs_color": ent.hue = -1; break;
                     case "volume_level": ent.volume = -1; break;
                     case "current_position": ent.position = -1; break;
                     default: break;
@@ -421,13 +426,24 @@ final class Ha {
             JSONArray c = a.optJSONArray("rgb_color");
             e.rgb = c == null || c.length() < 3 ? -1 : (c.optInt(0) & 255) << 16 | (c.optInt(1) & 255) << 8 | c.optInt(2) & 255;
         }
+        if (a.has("hs_color")) {
+            JSONArray c = a.optJSONArray("hs_color");
+            e.hue = c == null || c.length() < 2 ? -1 : (float) c.optDouble(0, -1);
+        }
         if (a.has("min_color_temp_kelvin")) e.minK = a.optInt("min_color_temp_kelvin", e.minK);
         if (a.has("max_color_temp_kelvin")) e.maxK = a.optInt("max_color_temp_kelvin", e.maxK);
         if (a.has("supported_color_modes")) {
             JSONArray m = a.optJSONArray("supported_color_modes");
-            boolean ct = false;
-            for (int i = 0; m != null && i < m.length(); i++) ct |= "color_temp".equals(m.optString(i));
+            boolean ct = false, colour = false, dim = m == null || m.length() == 0;
+            for (int i = 0; m != null && i < m.length(); i++) {
+                String mode = m.optString(i);
+                ct |= "color_temp".equals(mode);
+                colour |= mode.equals("hs") || mode.equals("xy") || mode.startsWith("rgb");
+                dim |= !"onoff".equals(mode);
+            }
             e.ct = ct;
+            e.colour = colour;
+            e.dim = dim;
         }
     }
 

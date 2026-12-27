@@ -16,7 +16,7 @@ walls collection's manifest and files, and the thumbnail proxy. All pictures are
   curl -X POST localhost:8123/mock/proxy-off           # the thumbnail proxy answers 502 (proxy-on puts it back)
 
 It accepts any token, so it only listens on this computer."""
-import base64, functools, hashlib, json, socket, struct, sys, threading, time, urllib.parse
+import base64, colorsys, functools, hashlib, json, socket, struct, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = open(sys.argv[1] if len(sys.argv) > 1 else "calls.log", "a", buffering=1)
@@ -27,6 +27,8 @@ CONFIG = {
     "rooms": [{"name": "living room", "lights": [
         {"id": "light.desk", "name": "ceiling"},
         {"id": "light.strip", "name": "tv strip"},
+        {"id": "light.lamp", "name": "floor lamp"},
+        {"id": "light.hall", "name": "hall"},
         {"id": "climate.living", "name": "heating"},
         {"id": "cover.blind", "name": "blinds"},
         {"id": "media_player.soundbar", "name": "soundbar"},
@@ -40,6 +42,10 @@ STATES = {
     "light.desk": {"s": "on", "a": {"brightness": 153, "color_temp_kelvin": 3000, "min_color_temp_kelvin": 2200,
                                     "max_color_temp_kelvin": 6500, "supported_color_modes": ["color_temp"]}},
     "light.strip": {"s": "on", "a": {"brightness": 200, "rgb_color": [80, 120, 255], "supported_color_modes": ["rgb"]}},
+    # whites and colours both; and one that only goes on and off
+    "light.lamp": {"s": "off", "a": {"min_color_temp_kelvin": 2000, "max_color_temp_kelvin": 6500,
+                                     "supported_color_modes": ["color_temp", "hs"]}},
+    "light.hall": {"s": "on", "a": {"supported_color_modes": ["onoff"]}},
     "climate.living": {"s": "heat", "a": {"temperature": 21.5, "current_temperature": 20.3, "min_temp": 7,
                                           "max_temp": 30, "target_temp_step": 0.5}},
     "cover.blind": {"s": "open", "a": {"current_position": 60}},
@@ -198,8 +204,15 @@ def service(domain, svc, data):
         else:
             a = {}
             if "brightness_pct" in data: a["brightness"] = round(data["brightness_pct"] * 2.55)
-            if "color_temp_kelvin" in data: a["color_temp_kelvin"] = data["color_temp_kelvin"]
+            if "color_temp_kelvin" in data:  # a white: no colour is reported, so ksar works it out from the kelvin
+                a.update(color_temp_kelvin=data["color_temp_kelvin"], rgb_color=None, hs_color=None)
             if "rgb_color" in data: a["rgb_color"] = data["rgb_color"]
+            if "hs_color" in data:
+                h, s = data["hs_color"]
+                a.update(hs_color=[h, s], color_temp_kelvin=None,
+                         rgb_color=[round(c * 255) for c in colorsys.hsv_to_rgb(h / 360, s / 100, 1)])
+            if st["s"] != "on" and "brightness" not in a and "onoff" not in st["a"].get("supported_color_modes", []):
+                a["brightness"] = st["a"].get("brightness") or 255
             change(eid, "on", **a)
     elif domain == "climate":
         if svc == "set_temperature": change(eid, None, temperature=data["temperature"])
