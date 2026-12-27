@@ -1011,9 +1011,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
     }
 
     /** Tiles with something to set with left/right after a long press: brightness, target, position, volume. */
-    private static boolean adjustable(String id) {
+    private boolean adjustable(String id) {
         String d = domain(id);
-        return d.equals("light") || d.equals("climate") || d.equals("cover") || d.equals("media_player");
+        if (d.equals("light")) { // one that only goes on and off has nothing to set: OK already does all it can
+            Ha.Ent e = ent(id);
+            return e == null || e.dim || tones(e).length > 1;
+        }
+        return d.equals("climate") || d.equals("cover") || d.equals("media_player");
     }
 
     /**
@@ -1054,6 +1058,11 @@ public class HomeActivity extends Activity implements Ha.Listener {
                 break;
             }
             default: {
+                if (!e.dim) { // only its tone can be set: right turns it on, left off
+                    if (e.on() == dir > 0) return;
+                    ha.call("light", dir > 0 ? "turn_on" : "turn_off", json("entity_id", t.id), t.id);
+                    return;
+                }
                 int c = recent ? (int) t.asked : e.on() ? Math.max(1, e.pct()) : 0;
                 int n = dir > 0 ? (c < 1 ? 1 : c < 5 ? 5 : Math.min(100, (c / 5 + 1) * 5))
                         : (c > 5 ? ((c + 4) / 5 - 1) * 5 : c > 1 ? 1 : 0);
@@ -1069,23 +1078,44 @@ public class HomeActivity extends Activity implements Ha.Listener {
         t.update();
     }
 
-    private boolean warmable(LightTile t) {
-        Ha.Ent e = ent(t.id);
-        return e != null && e.ct && "light".equals(domain(t.id));
+    /** The whites and colours a light can be set to with Up and Down (see Tone); none for a plain dimmer. */
+    private static int[] tones(Ha.Ent e) {
+        return Tone.stops(e.ct, e.colour, e.minK, e.maxK);
     }
 
-    /** One of ten stops between the light's warmest and coolest white (turns it on if it was off). */
-    private void warm(LightTile t, int dir) {
+    /** A light's hue now: what HA says, or worked out from its colour when it gives only that; -1 = none. */
+    private static float hueOf(Ha.Ent e) {
+        return e.hue >= 0 ? e.hue : e.rgb >= 0 ? Tone.hueOf(e.rgb) : -1;
+    }
+
+    private boolean tunable(LightTile t) {
         Ha.Ent e = ent(t.id);
-        if (e == null || ha == null || e.maxK <= e.minK) return;
+        return e != null && "light".equals(domain(t.id)) && tones(e).length > 1;
+    }
+
+    /** What Up and Down change on this light, for the hint line: null when they change nothing. */
+    private String toneWord(LightTile t) {
+        Ha.Ent e = ent(t.id);
+        if (e == null || !tunable(t)) return null;
+        return e.ct && e.colour ? "warmth, then colours" : e.colour ? "colour" : "warmth";
+    }
+
+    /** One stop up (cooler whites, then round the colours) or down; it turns the light on if it was off. */
+    private void tone(LightTile t, int dir) {
+        Ha.Ent e = ent(t.id);
+        if (e == null || ha == null) return;
+        int[] stops = tones(e);
         long now = System.currentTimeMillis();
-        int cur = now - t.askedKAt < 2500 ? t.askedK : e.kelvin > 0 ? e.kelvin : (e.minK + e.maxK) / 2;
-        int st = Math.max(50, Math.round((e.maxK - e.minK) / 10f / 50) * 50);
-        int next = Math.max(e.minK, Math.min(e.maxK, cur + dir * st));
-        if (next == cur) return;
-        t.askedK = next;
-        t.askedKAt = now;
-        ha.call("light", "turn_on", json("entity_id", t.id, "color_temp_kelvin", next), t.id);
+        int at = -1;
+        if (now - t.askedToneAt < 2500) { // while keys repeat, count from what was last asked for
+            for (int i = 0; i < stops.length; i++) if (stops[i] == t.askedTone) at = i;
+        } else if (e.on()) at = Tone.nearest(stops, e.kelvin, hueOf(e));
+        int next = Tone.next(stops, at, dir);
+        if (next < 0 || next == at) return;
+        t.askedTone = stops[next];
+        t.askedToneAt = now;
+        if (Tone.white(stops[next])) ha.call("light", "turn_on", json("entity_id", t.id, "color_temp_kelvin", stops[next]), t.id);
+        else ha.call("light", "turn_on", json("entity_id", t.id, "hs_color", new JSONArray().put(Tone.hue(stops[next])).put(100)), t.id);
         t.update();
     }
 
@@ -1747,7 +1777,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
             track.addView(allBar = new View(this), new LinearLayout.LayoutParams(0, -1, 0));
             track.addView(allRest = new View(this), new LinearLayout.LayoutParams(0, -1, 100));
             allBar.setBackgroundColor(theme.yellow);
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(4));
             tp.topMargin = dp(6);
             off.addView(track, tp);
             off.setMinimumWidth(dp(110));
@@ -2828,12 +2858,13 @@ public class HomeActivity extends Activity implements Ha.Listener {
         final String id, room, name;
         private long expectAt, flashUntil, askedAt;
         private double asked; // what was last asked for while adjusting: brightness, target, position or volume
-        private int askedK;   // the colour temperature last asked for, in kelvin
-        private long askedKAt;
+        private int askedTone; // the white or colour last asked for (a Tone stop)
+        private long askedToneAt;
         private String flash;
         final LinearLayout v;
         final TextView roomTv, stateTv, nameTv;
         final View bar, rest;
+        final Swatches swatches;
 
         LightTile(String id, String room, String name) {
             this.id = id;
@@ -2859,12 +2890,19 @@ public class HomeActivity extends Activity implements Ha.Listener {
             rest = new View(HomeActivity.this);
             track.addView(bar, new LinearLayout.LayoutParams(0, -1, 0));
             track.addView(rest, new LinearLayout.LayoutParams(0, -1, 100));
-            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(3));
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(4));
             tp.topMargin = dp(6);
             v.addView(track, tp);
+            swatches = new Swatches(); // the light's whites and colours, shown while it is being adjusted
+            swatches.setVisibility(View.GONE);
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(6));
+            sp.topMargin = dp(4);
+            v.addView(swatches, sp);
             // long-press: adjust it (hold OK once more to move the tile); what has nothing to adjust goes straight to moving
-            tile(v, new Tile("light:" + id, () -> act(this), adjustable(id) ? () -> startAdjust(this)
-                    : domain(id).equals("lock") ? () -> lockMenu(this) : () -> startMove("light:" + id)), true);
+            tile(v, new Tile("light:" + id, () -> act(this), domain(id).equals("lock") ? () -> lockMenu(this) : () -> {
+                if (adjustable(id)) startAdjust(this);
+                else startMove("light:" + id);
+            }), true);
         }
 
         /** After OK: if HA hasn't reported any change within 6 s, say so on the tile. */
@@ -2894,7 +2932,9 @@ public class HomeActivity extends Activity implements Ha.Listener {
             Ha.Ent e = ent(id);
             boolean adj = adjusting == this, recent = adj && System.currentTimeMillis() - askedAt < 2500;
             String d = domain(id), st, adjVal = null;
-            int pct = 0;
+            int pct = 0, lit = theme.yellow; // lit: a light's own colour, for the bar, the figures and the tile's tint
+            int[] stops = {};
+            int stopAt = -1;
             boolean on = false;
             if (prefs.getString("token", null) == null) st = "—";
             else if (e == null) st = "…";
@@ -2909,10 +2949,22 @@ public class HomeActivity extends Activity implements Ha.Listener {
                     on = asked > 0;
                     pct = (int) asked;
                 }
-                adjVal = on ? pct + "%" : "off";
-                if (e.ct) { // up/down warms and cools it: show where it is
-                    int k = adj && System.currentTimeMillis() - askedKAt < 2500 ? askedK : e.kelvin;
-                    adjVal += " · " + (k > 0 ? k + "k" : on ? "colour" : "—");
+                adjVal = !on ? "off" : e.dim ? pct + "%" : "on";
+                if (d.equals("light")) {
+                    stops = tones(e);
+                    boolean asking = adj && System.currentTimeMillis() - askedToneAt < 2500;
+                    int c = !on ? -1 : e.rgb >= 0 ? e.rgb : e.kelvin > 0 ? Tone.kelvinRgb(e.kelvin) : -1;
+                    String tone = !on ? "—" : e.kelvin > 0 ? e.kelvin + "k" : hueOf(e) >= 0 ? Tone.name(-1 - Math.round(hueOf(e))) : "—";
+                    if (on) stopAt = Tone.nearest(stops, e.kelvin, hueOf(e));
+                    if (asking) { // show the stop just asked for, not HA's lagging report
+                        for (int i = 0; i < stops.length; i++) if (stops[i] == askedTone) stopAt = i;
+                        c = Tone.rgb(askedTone);
+                        tone = Tone.name(askedTone);
+                        on = true;
+                        if (adjVal.equals("off")) adjVal = "on";
+                    }
+                    if (c >= 0) lit = 0xff000000 | Tone.legible(c, theme.dark);
+                    if (stops.length > 1) adjVal += " · " + tone; // up/down changes it: say where it is
                 }
             } else if (d.equals("scene") || d.endsWith("button")) st = "run";
             else if (d.equals("script")) st = (on = e.on()) ? "running" : "run";
@@ -2954,11 +3006,22 @@ public class HomeActivity extends Activity implements Ha.Listener {
             boolean bad = flash != null && !adj;
             if (bad) st = flash;
             stateTv.setText(st);
-            stateTv.setTextColor(bad ? theme.red : adj || on ? theme.yellow : theme.dimFg);
-            nameTv.setTextColor(on ? theme.yellow : theme.fg);
+            // a light that's on shows its own colour (HA gives one for white lights too: warm whites come out amber):
+            // in the bar as it is, and in the words nudged towards the text colour so a deep blue still reads
+            int ink = on ? 0xff000000 | Tone.mix(lit, theme.brightFg, 0.25f) : theme.yellow;
+            stateTv.setTextColor(bad ? theme.red : adj || on ? ink : theme.dimFg);
+            nameTv.setTextColor(on ? ink : theme.fg);
             v.setAlpha(e != null && !e.available() ? 0.45f : 1f);
-            // a light that's on shows its own colour (HA gives one for white lights too: warm whites come out amber)
-            bar.setBackgroundColor(on && e != null && e.rgb >= 0 && "light".equals(d) ? 0xff000000 | e.rgb : theme.yellow);
+            bar.setBackgroundColor(lit);
+            // what "turn all off" would turn off stands out from the rest of the row: the tile takes a little of the colour
+            boolean tinted = on && SWITCHY.contains(d);
+            if (v.getTag() instanceof Tile && !((Tile) v.getTag()).bare)
+                v.setBackgroundColor(Theme.alpha(tinted ? Tone.mix(theme.lighterBg, lit, 0.14f) : theme.lighterBg, tileFill / 100f));
+            boolean picking = adj && stops.length > 1;
+            swatches.show(picking ? stops : null, stopAt);
+            // the blocks hang below the row, into the gap before the next one, so the page under it doesn't jump
+            if (v.getLayoutParams() instanceof LinearLayout.LayoutParams)
+                ((LinearLayout.LayoutParams) v.getLayoutParams()).bottomMargin = picking ? -dp(10) : 0;
             boolean scaled = SWITCHY.contains(d) || d.equals("climate") || d.equals("cover") || d.equals("media_player");
             if (!scaled) pct = on ? 100 : 0;
             pct = Math.max(0, Math.min(100, pct));
@@ -2966,6 +3029,37 @@ public class HomeActivity extends Activity implements Ha.Listener {
             ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = full ? pct : 0;
             ((LinearLayout.LayoutParams) rest.getLayoutParams()).weight = full ? 100 - pct : 100;
             bar.requestLayout();
+        }
+    }
+
+    /** A light's whites and colours as a row of small blocks; the one it is at stands taller. */
+    private final class Swatches extends View {
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+        private int[] stops = {};
+        private int at = -1;
+
+        Swatches() {
+            super(HomeActivity.this);
+        }
+
+        void show(int[] s, int at) {
+            setVisibility(s == null ? View.GONE : View.VISIBLE);
+            if (s == null) return;
+            stops = s;
+            this.at = at;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            int n = stops.length;
+            if (n == 0) return;
+            float gap = dp(1), each = (getWidth() - gap * (n - 1)) / n, h = getHeight();
+            for (int i = 0; i < n; i++) {
+                paint.setColor(0xff000000 | Tone.legible(Tone.rgb(stops[i]), theme.dark));
+                float x = i * (each + gap);
+                c.drawRect(x, i == at ? 0 : h * 0.5f, x + each, h, paint);
+            }
         }
     }
 
@@ -3010,7 +3104,7 @@ public class HomeActivity extends Activity implements Ha.Listener {
         if (hintTv == null) return;
         String s = null;
         boolean mode = adjusting != null || moving != null;
-        if (adjusting != null) s = adjustHint(domain(adjusting.id), warmable(adjusting));
+        if (adjusting != null) s = adjustHint(domain(adjusting.id), toneWord(adjusting));
         else if (moving != null) s = "◀ ▶ move · OK done";
         else if (noteText != null && System.currentTimeMillis() < noteUntil) s = noteText;
         hintTv.setVisibility(s == null ? View.GONE : View.VISIBLE);
@@ -3019,10 +3113,10 @@ public class HomeActivity extends Activity implements Ha.Listener {
         hintTv.setForeground(border(mode ? theme.yellow : theme.muted, 1));
     }
 
-    static String adjustHint(String domain, boolean warmth) {
+    static String adjustHint(String domain, String upDown) {
         String what = domain.equals("climate") ? "target" : domain.equals("cover") ? "position"
                 : domain.equals("media_player") ? "volume" : "brightness";
-        return "◀ ▶ " + what + (warmth ? " · ▲ ▼ warmth" : "") + " · OK done · hold OK to move the tile";
+        return "◀ ▶ " + what + (upDown == null ? "" : " · ▲ ▼ " + upDown) + " · OK done · hold OK to move the tile";
     }
 
     /** Says something at the bottom of the screen for a few seconds. */
@@ -4636,8 +4730,8 @@ public class HomeActivity extends Activity implements Ha.Listener {
         boolean ud = k == KeyEvent.KEYCODE_DPAD_UP || k == KeyEvent.KEYCODE_DPAD_DOWN;
         if (adjusting != null && (lr || ud)) {
             if (down && lr && e.getRepeatCount() % 3 == 0) step(adjusting, k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
-            if (ud && warmable(adjusting)) { // a white-spectrum light: up is cooler, down is warmer
-                if (down && e.getRepeatCount() % 3 == 0) warm(adjusting, k == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
+            if (ud && tunable(adjusting)) { // up is cooler and on into the colours, down is back and warmer
+                if (down && e.getRepeatCount() % 3 == 0) tone(adjusting, k == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
             } else if (first && ud) endModes();
             return true;
         }

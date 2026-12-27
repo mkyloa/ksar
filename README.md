@@ -15,7 +15,7 @@ A small, fast Android TV launcher with live Home Assistant tiles and Omarchy's c
   - **Compared with:** the stock Google TV launcher was ~54 MB and Projectivy 41–53 MB plus swap, on the same TV or emulator.
 - **Rows:**
   - **Now playing:** shown while something plays, with its cover, a progress bar and the time left.
-  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds, speakers, locks and door, window or motion sensors, updated live over the websocket API. A colour light's bar takes its colour, and "turn all off" can be undone for 10 s.
+  - **Home Assistant tiles:** lights, switches, scenes, scripts, a vacuum, thermostats, blinds, speakers, locks and door, window or motion sensors, updated live over the websocket API. A light that is on shows its own colour: in its bar, its name and a tint over the tile, so what is on stands out from across the room. And "turn all off" can be undone for 10 s.
   - **Continue watching:** half-watched films and episodes from Jellyfin, then the next episodes, with how much is left. OK opens the item in Erg.
   - **Recently added:** the newest unwatched films and shows on Jellyfin (a show's new episodes as one tile).
   - **Favourites**, then **recent** (the other apps you used last), then **your own rows** (streaming, games, tools…), then **all other apps** shown by their TV banners.
@@ -130,7 +130,7 @@ On TCL TVs, sideloaded apps may not be allowed to start at boot. If Home misbeha
 | Where | OK | Long-press OK (or Menu key) |
 |---|---|---|
 | now playing | back to the playing app | play / pause |
-| light / switch | toggle | lights: brightness mode (`◀ 60% ▶`), then left/right moves it in 5% steps, with an extra stop at 1% before off. On white-spectrum lights Up makes it cooler and Down warmer (`◀ 60% · 3000k ▶`); on others Up or Down ends it, like OK and Back. Hold OK once more to **move** the tile with left/right. |
+| light / switch | toggle | lights: brightness mode (`◀ 60% ▶`), then left/right moves it in 5% steps, with an extra stop at 1% before off. Up and Down walk through the light's tones, shown as a row of small blocks under the bar: its whites from warm to cool (`◀ 60% · 3000k ▶`), then twelve colours (`◀ 60% · blue ▶`), whichever of the two it can do. On a plain dimmer Up or Down ends it, like OK and Back. A light that only goes on and off has nothing to set, so long-press goes straight to moving it. Hold OK once more to **move** the tile with left/right. |
 | thermostat | off / back on | left/right sets the target in the device's steps (`◀ 21.5° ▶`). The tile reads `20.3° → 21.5°`: the room now, then the target. |
 | blind / cover | open / close | left/right sets the position in 10% steps |
 | speaker (media player) | play / pause, or wake it | left/right sets the volume in 2% steps |
